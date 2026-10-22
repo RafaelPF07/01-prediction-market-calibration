@@ -1,0 +1,326 @@
+"""Command line interface (PLUMBING). Run `uv run pmcal --help`.
+
+Commands that depend on CORE code catch NotImplementedError and tell Rafael which function
+to write next, instead of crashing with a traceback.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from enum import StrEnum
+from pathlib import Path
+
+import typer
+
+from pmcal import collector
+from pmcal.clients.http import JsonHttpClient
+from pmcal.clients.kalshi import KalshiClient
+from pmcal.clients.polymarket import PolymarketClient
+from pmcal.config import Settings
+from pmcal.models import Venue
+from pmcal.report import build_report
+from pmcal.store import Store
+
+app = typer.Typer(add_completion=False, help="Read-only prediction-market monitor and study.")
+log = logging.getLogger("pmcal")
+
+
+class VenueOpt(StrEnum):
+    kalshi = "kalshi"
+    polymarket = "polymarket"
+    all = "all"
+
+
+def _settings() -> Settings:
+    return Settings.from_env()
+
+
+def _store(s: Settings) -> Store:
+    store = Store(s.db_path)
+    store.init_schema()
+    return store
+
+
+def _kalshi(s: Settings) -> KalshiClient:
+    return KalshiClient(
+        JsonHttpClient(
+            s.kalshi_base_url,
+            requests_per_second=s.kalshi_requests_per_second,
+            timeout=s.http_timeout_seconds,
+            max_retries=s.http_max_retries,
+            user_agent=s.user_agent,
+        )
+    )
+
+
+def _poly(s: Settings) -> PolymarketClient:
+    def mk(url: str) -> JsonHttpClient:
+        return JsonHttpClient(
+            url,
+            requests_per_second=s.poly_requests_per_second,
+            timeout=s.http_timeout_seconds,
+            max_retries=s.http_max_retries,
+            user_agent=s.user_agent,
+        )
+
+    return PolymarketClient(mk(s.poly_gamma_url), mk(s.poly_clob_url), mk(s.poly_data_url))
+
+
+def _core_missing(exc: NotImplementedError) -> None:
+    typer.secho(f"Core code not written yet: {exc}", fg=typer.colors.YELLOW)
+    raise typer.Exit(code=2)
+
+
+@app.callback()
+def main(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+
+@app.command("init-db")
+def init_db() -> None:
+    """Create the SQLite database and tables (safe to run twice)."""
+    s = _settings()
+    with _store(s):
+        pass
+    typer.echo(f"Database ready at {s.db_path}")
+
+
+@app.command()
+def status() -> None:
+    """Show row counts per table."""
+    s = _settings()
+    with _store(s) as store:
+        for table, n in store.table_counts().items():
+            typer.echo(f"{table:15s} {n:>10,}")
+
+
+@app.command()
+def snapshot(
+    venue: VenueOpt = typer.Option(VenueOpt.all),
+    max_pages: int = typer.Option(5, help="Pages of open markets per venue."),
+    top_n_books: int = typer.Option(20, help="Full order books for the N busiest markets."),
+) -> None:
+    """Take one snapshot of open markets (live network calls)."""
+    s = _settings()
+    with _store(s) as store:
+        confirmed = store.get_matches("confirmed")
+        if venue in (VenueOpt.kalshi, VenueOpt.all):
+            st = collector.snapshot_kalshi(
+                _kalshi(s),
+                store,
+                max_pages=max_pages,
+                top_n_books=top_n_books,
+                extra_book_ids=[m.kalshi_id for m in confirmed],
+            )
+            typer.echo(f"kalshi: {st}")
+        if venue in (VenueOpt.polymarket, VenueOpt.all):
+            st = collector.snapshot_polymarket(
+                _poly(s),
+                store,
+                max_pages=max_pages,
+                top_n_books=top_n_books,
+                extra_book_ids=[m.polymarket_id for m in confirmed],
+            )
+            typer.echo(f"polymarket: {st}")
+
+
+@app.command()
+def collect(
+    every: int = typer.Option(300, help="Seconds between snapshots."),
+    iterations: int = typer.Option(0, help="0 = run until Ctrl+C."),
+    venue: VenueOpt = typer.Option(VenueOpt.all),
+) -> None:
+    """Run `snapshot` on a schedule. For unattended runs prefer Windows Task Scheduler."""
+    n = collector.run_every(
+        lambda: snapshot(venue=venue, max_pages=5, top_n_books=20),
+        every,
+        iterations or None,
+    )
+    typer.echo(f"finished {n} runs")
+
+
+@app.command()
+def backfill(
+    venue: VenueOpt = typer.Option(VenueOpt.all),
+    max_markets: int = typer.Option(300),
+    lookback_days: int = typer.Option(14),
+    since_days: int = typer.Option(120, help="Kalshi: only markets settled in the last N days."),
+    historical: bool = typer.Option(False, help="Kalshi: read the /historical archive."),
+) -> None:
+    """Download resolved markets, outcomes and price history (live network calls)."""
+    s = _settings()
+    with _store(s) as store:
+        if venue in (VenueOpt.kalshi, VenueOpt.all):
+            st = collector.backfill_kalshi_resolved(
+                _kalshi(s),
+                store,
+                min_settled_ts=int(time.time()) - since_days * 86400,
+                max_markets=max_markets,
+                lookback_days=lookback_days,
+                historical=historical,
+            )
+            typer.echo(f"kalshi: {st}")
+        if venue in (VenueOpt.polymarket, VenueOpt.all):
+            st = collector.backfill_polymarket_resolved(
+                _poly(s), store, max_markets=max_markets, lookback_days=lookback_days
+            )
+            typer.echo(f"polymarket: {st}")
+
+
+@app.command()
+def match(min_score: float = typer.Option(0.75)) -> None:
+    """Propose Kalshi <-> Polymarket pairs using core.matching. Review them by hand after."""
+    from pmcal.core import matching
+
+    s = _settings()
+    with _store(s) as store:
+        try:
+            cands = matching.candidate_matches(
+                store.get_markets(Venue.KALSHI),
+                store.get_markets(Venue.POLYMARKET),
+                min_score=min_score,
+            )
+        except NotImplementedError as exc:
+            _core_missing(exc)
+            return
+        store.upsert_matches(cands)
+        for c in cands[:50]:
+            typer.echo(f"{c.score:.2f}  {c.kalshi_id:30s} {c.polymarket_id:12s} {c.flags}")
+        typer.echo(f"{len(cands)} candidates stored. Confirm with `pmcal confirm-match`.")
+
+
+@app.command("confirm-match")
+def confirm_match(kalshi_id: str, polymarket_id: str, notes: str = typer.Option("")) -> None:
+    """Mark a candidate pair as the same contract (after reading both rule texts)."""
+    s = _settings()
+    with _store(s) as store:
+        ok = store.set_match_status(kalshi_id, polymarket_id, "confirmed", notes or None)
+    typer.echo("confirmed" if ok else "no such candidate")
+
+
+@app.command("reject-match")
+def reject_match(kalshi_id: str, polymarket_id: str, notes: str = typer.Option("")) -> None:
+    """Mark a candidate pair as NOT the same contract."""
+    s = _settings()
+    with _store(s) as store:
+        ok = store.set_match_status(kalshi_id, polymarket_id, "rejected", notes or None)
+    typer.echo("rejected" if ok else "no such candidate")
+
+
+@app.command()
+def gaps(size: float = typer.Option(100.0, help="Contracts per leg.")) -> None:
+    """Compute fee-adjusted gaps on confirmed matches from the latest stored books."""
+    from pmcal.core import arbitrage, fees, probability
+
+    s = _settings()
+    with _store(s) as store:
+        results = []
+        markets = {(m.venue, m.market_id): m for m in store.get_markets()}
+        try:
+            for mt in store.get_matches("confirmed"):
+                kb = store.latest_book(Venue.KALSHI, mt.kalshi_id)
+                pb = store.latest_book(Venue.POLYMARKET, mt.polymarket_id)
+                if kb is None or pb is None:
+                    continue
+                pmkt = markets.get((Venue.POLYMARKET, mt.polymarket_id))
+                rate = float((pmkt.fee_info.get("rate") if pmkt else 0) or 0)  # type: ignore[arg-type]
+
+                def kfee(p: float, n: float) -> float:
+                    return fees.kalshi_fee(p, n)
+
+                def pfee(p: float, n: float, rate: float = rate) -> float:
+                    return fees.polymarket_fee(p, n, fee_rate=rate)
+
+                results += arbitrage.cross_venue_gaps(
+                    mt,
+                    probability.kalshi_yes_book(kb),
+                    probability.polymarket_yes_book(pb),
+                    ts=max(kb.ts, pb.ts),
+                    size=size,
+                    kalshi_fee=kfee,
+                    poly_fee=pfee,
+                )
+        except NotImplementedError as exc:
+            _core_missing(exc)
+            return
+        store.insert_gaps(results)
+        for g in results:
+            typer.echo(f"{g.kalshi_id} / {g.polymarket_id} {g.direction}: net {g.net_edge:+.4f}")
+
+
+@app.command()
+def calibrate(
+    horizon_hours: int = typer.Option(24, help="Score the price this many hours before close."),
+    bins: int = typer.Option(10),
+    kalshi_source: str = typer.Option("kalshi_candle_trade_close"),
+    poly_source: str = typer.Option("poly_data_prices_history"),
+) -> None:
+    """Brier, log loss, Murphy decomposition and charts per venue (uses core.calibration)."""
+    from pmcal import plotting
+    from pmcal.core import calibration as cal
+
+    s = _settings()
+    figdir = s.reports_dir / "figures"
+    with _store(s) as store:
+        hist = store.resolved_with_history()
+        try:
+            tables, flb = {}, {}
+            for venue, source in (("kalshi", kalshi_source), ("polymarket", poly_source)):
+                sub = hist[hist["venue"] == venue]
+                if sub.empty:
+                    continue
+                f = cal.forecasts_at_horizon(sub, horizon_hours * 3600, source)
+                if f.empty:
+                    continue
+                p, y = f["p"].to_numpy(float), f["y"].to_numpy(float)
+                m = cal.murphy_decomposition(p, y, bins)
+                lo, hi = cal.bootstrap_ci(cal.brier_score, p, y)
+                typer.echo(
+                    f"{venue}: n={len(f)} brier={m.brier:.4f} [{lo:.4f}, {hi:.4f}] "
+                    f"logloss={cal.log_loss(p, y):.4f} REL={m.reliability:.4f} "
+                    f"RES={m.resolution:.4f} UNC={m.uncertainty:.4f}"
+                )
+                tables[venue] = cal.reliability_table(p, y, bins)
+                flb[venue] = cal.favourite_longshot_table(p, y)
+        except NotImplementedError as exc:
+            _core_missing(exc)
+            return
+        if not tables:
+            typer.echo("No resolved markets with price history yet. Run `pmcal backfill`.")
+            return
+        plotting.save(plotting.reliability_diagram(tables), figdir / "reliability.png")
+        plotting.save(plotting.favourite_longshot_chart(flb), figdir / "favourite_longshot.png")
+        for venue, t in tables.items():
+            t.to_csv(figdir / f"reliability_{venue}.csv", index=False)
+        typer.echo(f"Figures written to {figdir}")
+
+
+@app.command()
+def report(out: Path = typer.Option(None, help="Output HTML path.")) -> None:
+    """Build the static HTML dashboard (reports/index.html)."""
+    s = _settings()
+    figdir = s.reports_dir / "figures"
+
+    def calib_html() -> str:
+        pngs = sorted(figdir.glob("*.png"))
+        if not pngs:
+            raise NotImplementedError("no figures yet: run `pmcal calibrate`")
+        import base64
+
+        return "".join(
+            f"<p><img alt='{p.stem}' src='data:image/png;base64,"
+            f"{base64.b64encode(p.read_bytes()).decode()}'></p>"
+            for p in pngs
+        )
+
+    with _store(s) as store:
+        path = build_report(store, out or s.reports_dir / "index.html", calibration_html=calib_html)
+    typer.echo(f"Wrote {path}")
+
+
+if __name__ == "__main__":
+    app()

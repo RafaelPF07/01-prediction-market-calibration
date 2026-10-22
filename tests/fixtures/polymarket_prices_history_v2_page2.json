@@ -1,0 +1,13 @@
+{
+  "data": [
+    {
+      "timestamp": 1791828000,
+      "price": 0.66,
+      "resolution_seconds": 3600
+    }
+  ],
+  "pagination": {
+    "limit": 2,
+    "has_more": false
+  }
+}

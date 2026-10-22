@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Data (the database and raw dumps are never committed)
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/raw/*
+data/processed/*
+data/private/*
+!data/.gitkeep
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/README.md
+
+# Generated reports (commit finished figures into reports/final/ on purpose)
+reports/index.html
+reports/figures/
+!reports/.gitkeep
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

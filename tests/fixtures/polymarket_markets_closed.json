@@ -1,0 +1,133 @@
+{
+  "markets": [
+    {
+      "id": "601",
+      "question": "Will NYC hit 65F on October 10?",
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000601",
+      "slug": "nyc-65f-oct-10",
+      "description": "This market resolves to Yes if will nyc hit 65f on october 10.",
+      "resolutionSource": "",
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"1\", \"0\"]",
+      "version": "v1",
+      "active": false,
+      "closed": true,
+      "archived": false,
+      "restricted": true,
+      "acceptingOrders": false,
+      "negRisk": false,
+      "startDate": "2026-09-01T00:00:00Z",
+      "endDate": "2026-10-11T04:00:00Z",
+      "volumeNum": 250000.5,
+      "liquidityNum": 40000.0,
+      "volume24hr": 5842.3,
+      "bestBid": 0.44,
+      "bestAsk": 0.45,
+      "lastTradePrice": 0.45,
+      "spread": 0.01,
+      "umaResolutionStatus": "resolved",
+      "feesEnabled": true,
+      "feeSchedule": {
+        "rate": 0.04,
+        "exponent": 1,
+        "takerOnly": true,
+        "rebateRate": 0.25
+      },
+      "events": [
+        {
+          "id": "9001",
+          "title": "Fed decision in December"
+        }
+      ],
+      "clobTokenIds": "[\"7777\", \"8888\"]",
+      "positionIds": null,
+      "closedTime": "2026-10-11T16:00:00Z"
+    },
+    {
+      "id": "602",
+      "question": "Will NYC hit 65F on October 11?",
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000602",
+      "slug": "nyc-65f-oct-11",
+      "description": "This market resolves to Yes if will nyc hit 65f on october 11.",
+      "resolutionSource": "",
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0\", \"1\"]",
+      "version": "v1",
+      "active": false,
+      "closed": true,
+      "archived": false,
+      "restricted": true,
+      "acceptingOrders": false,
+      "negRisk": false,
+      "startDate": "2026-09-01T00:00:00Z",
+      "endDate": "2026-10-12T04:00:00Z",
+      "volumeNum": 250000.5,
+      "liquidityNum": 40000.0,
+      "volume24hr": 5842.3,
+      "bestBid": 0.44,
+      "bestAsk": 0.45,
+      "lastTradePrice": 0.45,
+      "spread": 0.01,
+      "umaResolutionStatus": "resolved",
+      "feesEnabled": true,
+      "feeSchedule": {
+        "rate": 0.04,
+        "exponent": 1,
+        "takerOnly": true,
+        "rebateRate": 0.25
+      },
+      "events": [
+        {
+          "id": "9001",
+          "title": "Fed decision in December"
+        }
+      ],
+      "clobTokenIds": "[\"9999\", \"1010\"]",
+      "positionIds": null,
+      "closedTime": "2026-10-11T16:00:00Z"
+    },
+    {
+      "id": "603",
+      "question": "Ambiguous market resolved 50-50?",
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000603",
+      "slug": "fifty-fifty",
+      "description": "This market resolves to Yes if ambiguous market resolved 50-50.",
+      "resolutionSource": "",
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0.5\", \"0.5\"]",
+      "version": "v1",
+      "active": false,
+      "closed": true,
+      "archived": false,
+      "restricted": true,
+      "acceptingOrders": false,
+      "negRisk": false,
+      "startDate": "2026-09-01T00:00:00Z",
+      "endDate": "2026-12-09T00:00:00Z",
+      "volumeNum": 250000.5,
+      "liquidityNum": 40000.0,
+      "volume24hr": 5842.3,
+      "bestBid": 0.44,
+      "bestAsk": 0.45,
+      "lastTradePrice": 0.45,
+      "spread": 0.01,
+      "umaResolutionStatus": "resolved",
+      "feesEnabled": true,
+      "feeSchedule": {
+        "rate": 0.04,
+        "exponent": 1,
+        "takerOnly": true,
+        "rebateRate": 0.25
+      },
+      "events": [
+        {
+          "id": "9001",
+          "title": "Fed decision in December"
+        }
+      ],
+      "clobTokenIds": "[\"1212\", \"1313\"]",
+      "positionIds": null,
+      "closedTime": "2026-10-11T16:00:00Z"
+    }
+  ]
+}

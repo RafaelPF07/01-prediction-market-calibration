@@ -1,0 +1,46 @@
+{
+  "markets": [
+    {
+      "id": "503",
+      "question": "Lakers vs. Celtics",
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000503",
+      "slug": "lakers-celtics",
+      "description": "This market resolves to Yes if lakers vs. celtics.",
+      "resolutionSource": "",
+      "outcomes": "[\"Lakers\", \"Celtics\"]",
+      "outcomePrices": "[\"0.52\", \"0.48\"]",
+      "version": "v1",
+      "active": true,
+      "closed": false,
+      "archived": false,
+      "restricted": true,
+      "acceptingOrders": true,
+      "negRisk": false,
+      "startDate": "2026-09-01T00:00:00Z",
+      "endDate": "2026-12-09T00:00:00Z",
+      "volumeNum": 250000.5,
+      "liquidityNum": 40000.0,
+      "volume24hr": 5842.3,
+      "bestBid": 0.44,
+      "bestAsk": 0.45,
+      "lastTradePrice": 0.45,
+      "spread": 0.01,
+      "umaResolutionStatus": null,
+      "feesEnabled": true,
+      "feeSchedule": {
+        "rate": 0.04,
+        "exponent": 1,
+        "takerOnly": true,
+        "rebateRate": 0.25
+      },
+      "events": [
+        {
+          "id": "9001",
+          "title": "Fed decision in December"
+        }
+      ],
+      "clobTokenIds": "[\"5555\", \"6666\"]",
+      "positionIds": null
+    }
+  ]
+}

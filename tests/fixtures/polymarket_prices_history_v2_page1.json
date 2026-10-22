@@ -1,0 +1,19 @@
+{
+  "data": [
+    {
+      "timestamp": 1791820800,
+      "price": 0.61,
+      "resolution_seconds": 3600
+    },
+    {
+      "timestamp": 1791824400,
+      "price": 0.63,
+      "resolution_seconds": 3600
+    }
+  ],
+  "pagination": {
+    "limit": 2,
+    "has_more": true,
+    "next_cursor": "cur2"
+  }
+}

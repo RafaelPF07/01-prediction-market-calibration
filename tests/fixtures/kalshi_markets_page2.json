@@ -1,0 +1,42 @@
+{
+  "markets": [
+    {
+      "ticker": "KXHIGHNY-26OCT21-B60",
+      "event_ticker": "KXHIGHNY-26OCT21",
+      "market_type": "binary",
+      "title": "Highest temperature in NYC on Oct 21 above 60F",
+      "yes_sub_title": "Highest temperature in NYC on Oct 21 above 60F",
+      "no_sub_title": "No",
+      "created_time": "2026-10-01T12:00:00Z",
+      "updated_time": "2026-10-20T12:00:00Z",
+      "open_time": "2026-10-01T14:00:00Z",
+      "close_time": "2026-10-22T04:00:00Z",
+      "latest_expiration_time": "2026-11-12T19:00:00Z",
+      "settlement_timer_seconds": 3600,
+      "status": "active",
+      "notional_value_dollars": "1.0000",
+      "yes_bid_dollars": "0.7000",
+      "yes_ask_dollars": "0.7300",
+      "no_bid_dollars": "0.2700",
+      "no_ask_dollars": "0.3000",
+      "yes_bid_size_fp": "250.00",
+      "yes_ask_size_fp": "120.00",
+      "last_price_dollars": "0.7100",
+      "previous_yes_bid_dollars": "0.7000",
+      "previous_yes_ask_dollars": "0.7300",
+      "previous_price_dollars": "0.7100",
+      "volume_fp": "15234.00",
+      "volume_24h_fp": "12000.00",
+      "open_interest_fp": "8300.00",
+      "result": "",
+      "can_close_early": false,
+      "expiration_value": "",
+      "rules_primary": "If highest temperature in nyc on oct 21 above 60f, then the market resolves to Yes.",
+      "rules_secondary": "",
+      "price_level_structure": "linear_cent",
+      "price_ranges": [],
+      "settlement_bounds_type": "none"
+    }
+  ],
+  "cursor": ""
+}

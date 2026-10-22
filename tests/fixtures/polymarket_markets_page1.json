@@ -1,0 +1,92 @@
+{
+  "markets": [
+    {
+      "id": "501",
+      "question": "Will the Fed cut rates by 25 bps in December 2026?",
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000501",
+      "slug": "fed-cut-25-dec-2026",
+      "description": "This market resolves to Yes if will the fed cut rates by 25 bps in december 2026.",
+      "resolutionSource": "",
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0.445\", \"0.555\"]",
+      "version": "v1",
+      "active": true,
+      "closed": false,
+      "archived": false,
+      "restricted": true,
+      "acceptingOrders": true,
+      "negRisk": false,
+      "startDate": "2026-09-01T00:00:00Z",
+      "endDate": "2026-12-09T00:00:00Z",
+      "volumeNum": 250000.5,
+      "liquidityNum": 40000.0,
+      "volume24hr": 5842.3,
+      "bestBid": 0.44,
+      "bestAsk": 0.45,
+      "lastTradePrice": 0.45,
+      "spread": 0.01,
+      "umaResolutionStatus": null,
+      "feesEnabled": true,
+      "feeSchedule": {
+        "rate": 0.04,
+        "exponent": 1,
+        "takerOnly": true,
+        "rebateRate": 0.25
+      },
+      "events": [
+        {
+          "id": "9001",
+          "title": "Fed decision in December"
+        }
+      ],
+      "clobTokenIds": "[\"71321045679252212594626385532706912750332728571942532289631379312455583992563\", \"52114319501245915516055106046884209969926127482827954674443846427813813222426\"]",
+      "positionIds": null
+    },
+    {
+      "id": "502",
+      "question": "Will NYC hit 60F on October 21?",
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000502",
+      "slug": "nyc-60f-oct-21",
+      "description": "This market resolves to Yes if will nyc hit 60f on october 21.",
+      "resolutionSource": "",
+      "outcomes": "[\"No\", \"Yes\"]",
+      "outcomePrices": "[\"0.30\", \"0.70\"]",
+      "version": "v2",
+      "active": true,
+      "closed": false,
+      "archived": false,
+      "restricted": true,
+      "acceptingOrders": true,
+      "negRisk": false,
+      "startDate": "2026-09-01T00:00:00Z",
+      "endDate": "2026-10-22T04:00:00Z",
+      "volumeNum": 250000.5,
+      "liquidityNum": 40000.0,
+      "volume24hr": 12000.0,
+      "bestBid": 0.28,
+      "bestAsk": 0.31,
+      "lastTradePrice": 0.3,
+      "spread": 0.01,
+      "umaResolutionStatus": null,
+      "feesEnabled": true,
+      "feeSchedule": {
+        "rate": 0.04,
+        "exponent": 1,
+        "takerOnly": true,
+        "rebateRate": 0.25
+      },
+      "events": [
+        {
+          "id": "9001",
+          "title": "Fed decision in December"
+        }
+      ],
+      "clobTokenIds": null,
+      "positionIds": [
+        "3333",
+        "4444"
+      ]
+    }
+  ],
+  "next_cursor": "abc123"
+}
