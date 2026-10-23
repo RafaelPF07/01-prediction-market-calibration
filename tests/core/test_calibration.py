@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 
 from pmcal.core import calibration as cal
 
-pytestmark = pytest.mark.xfail(reason="core: not implemented yet", strict=False)
+_xfail_m4 = pytest.mark.xfail(reason="core: M4 (bootstrap/FLB) not implemented yet", strict=False)
 
 
 # ---- Brier and log loss ------------------------------------------------------------------
@@ -84,6 +84,7 @@ def _sample(n: int = 1000, seed: int = 1) -> tuple[np.ndarray, np.ndarray]:
     return p, y
 
 
+@_xfail_m4
 def test_bootstrap_contains_estimate_and_is_reproducible() -> None:
     p, y = _sample()
     lo, hi = cal.bootstrap_ci(cal.brier_score, p, y, n_boot=500, seed=7)
@@ -91,6 +92,7 @@ def test_bootstrap_contains_estimate_and_is_reproducible() -> None:
     assert (lo, hi) == cal.bootstrap_ci(cal.brier_score, p, y, n_boot=500, seed=7)
 
 
+@_xfail_m4
 def test_cluster_bootstrap_is_wider_for_correlated_rows() -> None:
     base_p, base_y = _sample(100, seed=3)
     p, y = np.repeat(base_p, 10), np.repeat(base_y, 10)  # 10 identical copies per event
@@ -101,6 +103,7 @@ def test_cluster_bootstrap_is_wider_for_correlated_rows() -> None:
 
 
 # ---- Favourite-longshot ------------------------------------------------------------------
+@_xfail_m4
 def test_favourite_longshot_table() -> None:
     p = [0.1] * 10 + [0.9] * 10
     y = [1] + [0] * 9 + [1] * 9 + [0]

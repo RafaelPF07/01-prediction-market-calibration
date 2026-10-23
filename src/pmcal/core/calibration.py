@@ -42,13 +42,25 @@ class MurphyResult:
     within_bin: float  # brier - (reliability - resolution + uncertainty)
 
 
+def _as_float_array(x: Sequence[float] | FloatArray) -> FloatArray:
+    return np.asarray(x, dtype=np.float64)
+
+
 def brier_score(p: Sequence[float] | FloatArray, y: Sequence[int] | FloatArray) -> float:
     """Mean squared error between forecasts and 0/1 outcomes.
 
     Validate: same length, non-empty, p in [0, 1], y in {0, 1}. Raise ValueError otherwise.
     Predict first: what is the Brier score of always forecasting 0.5? Of a perfect forecaster?
     """
-    raise NotImplementedError("Rafael: implement BS = mean((p - y)^2) with validation.")
+    p_arr = _as_float_array(p)
+    y_arr = _as_float_array(y)
+    if len(p_arr) != len(y_arr) or len(p_arr) == 0:
+        raise ValueError("p and y must be the same non-empty length")
+    if np.any((p_arr < 0) | (p_arr > 1)):
+        raise ValueError("p must be in [0, 1]")
+    if np.any((y_arr != 0) & (y_arr != 1)):
+        raise ValueError("y must be 0 or 1")
+    return float(np.mean((p_arr - y_arr) ** 2))
 
 
 def log_loss(
@@ -59,7 +71,22 @@ def log_loss(
     Question: a market priced at 0.999 that resolves NO. What happens to log loss without
     clipping? Why might that be a feature, not a bug, for judging markets?
     """
-    raise NotImplementedError("Rafael: clip, then -mean(y log p + (1-y) log(1-p)).")
+    p_arr = np.clip(_as_float_array(p), eps, 1 - eps)
+    y_arr = _as_float_array(y)
+    return float(-np.mean(y_arr * np.log(p_arr) + (1 - y_arr) * np.log(1 - p_arr)))
+
+
+def _bin_edges(p_arr: FloatArray, n_bins: int, strategy: str) -> FloatArray:
+    if strategy == "uniform":
+        edges = np.linspace(0.0, 1.0, n_bins + 1)
+    else:
+        edges = np.quantile(p_arr, np.linspace(0.0, 1.0, n_bins + 1))
+    return np.unique(edges)
+
+
+def _assign_bins(p_arr: FloatArray, edges: FloatArray) -> npt.NDArray[np.intp]:
+    idx = np.searchsorted(edges, p_arr, side="right") - 1
+    return np.clip(idx, 0, len(edges) - 2)
 
 
 def reliability_table(
@@ -79,7 +106,20 @@ def reliability_table(
           a price (e.g. 0.01). Deduplicate.
         - Do not drop empty bins silently in the maths; just omit them from the table.
     """
-    raise NotImplementedError("Rafael: implement binning and per-bin aggregates.")
+    p_arr = _as_float_array(p)
+    y_arr = _as_float_array(y)
+    edges = _bin_edges(p_arr, n_bins, strategy)
+    idx = _assign_bins(p_arr, edges)
+
+    df = pd.DataFrame({"p": p_arr, "y": y_arr, "bin": idx})
+    grouped = df.groupby("bin").agg(
+        n=("p", "size"), mean_forecast=("p", "mean"), observed_freq=("y", "mean")
+    )
+    grouped["bin_lower"] = edges[grouped.index]
+    grouped["bin_upper"] = edges[grouped.index + 1]
+    return grouped.reset_index(drop=True)[
+        ["bin_lower", "bin_upper", "n", "mean_forecast", "observed_freq"]
+    ]
 
 
 def murphy_decomposition(
@@ -93,7 +133,29 @@ def murphy_decomposition(
     Test you must pass: if forecasts take only K distinct values and each value has its own
     bin, within_bin == 0 (to 1e-12) and brier == REL - RES + UNC exactly.
     """
-    raise NotImplementedError("Rafael: compute REL, RES, UNC and the within-bin remainder.")
+    p_arr = _as_float_array(p)
+    y_arr = _as_float_array(y)
+    n = len(p_arr)
+    obar = float(np.mean(y_arr))
+
+    table = reliability_table(p_arr, y_arr, n_bins=n_bins, strategy=strategy)
+    n_k = table["n"].to_numpy(dtype=np.float64)
+    pbar_k = table["mean_forecast"].to_numpy(dtype=np.float64)
+    obar_k = table["observed_freq"].to_numpy(dtype=np.float64)
+
+    reliability = float(np.sum(n_k * (pbar_k - obar_k) ** 2) / n)
+    resolution = float(np.sum(n_k * (obar_k - obar) ** 2) / n)
+    uncertainty = obar * (1 - obar)
+    bs = brier_score(p_arr, y_arr)
+    within_bin = bs - (reliability - resolution + uncertainty)
+
+    return MurphyResult(
+        brier=bs,
+        reliability=reliability,
+        resolution=resolution,
+        uncertainty=uncertainty,
+        within_bin=within_bin,
+    )
 
 
 def bootstrap_ci(
@@ -147,7 +209,14 @@ def price_at_horizon(
     than max_staleness_seconds before the cutoff, return None (stale).
     Hint: np.searchsorted on a sorted ts array, side="right", then step back one.
     """
-    raise NotImplementedError("Rafael: implement the as-of lookup with a staleness limit.")
+    ts_arr = np.asarray(ts, dtype=np.int64)
+    cutoff = close_ts - horizon_seconds
+    idx = int(np.searchsorted(ts_arr, cutoff, side="right")) - 1
+    if idx < 0:
+        return None
+    if max_staleness_seconds is not None and (cutoff - ts_arr[idx]) > max_staleness_seconds:
+        return None
+    return float(price[idx])
 
 
 def forecasts_at_horizon(
@@ -160,4 +229,27 @@ def forecasts_at_horizon(
     Output columns: venue, market_id, category, p, y, close_ts.
     Filter rows to `source`, group by (venue, market_id), apply price_at_horizon, drop None.
     """
-    raise NotImplementedError("Rafael: group by market and call price_at_horizon.")
+    rows: list[dict[str, object]] = []
+    subset = history[history["source"] == source]
+    for (venue, market_id), group in subset.groupby(["venue", "market_id"]):
+        group = group.sort_values("ts")
+        close_ts = int(group["close_ts"].iloc[0])
+        p = price_at_horizon(
+            group["ts"].to_numpy(),
+            group["price"].to_numpy(),
+            close_ts,
+            horizon_seconds,
+        )
+        if p is None:
+            continue
+        rows.append(
+            {
+                "venue": venue,
+                "market_id": market_id,
+                "category": group["category"].iloc[0],
+                "p": p,
+                "y": group["outcome"].iloc[0],
+                "close_ts": close_ts,
+            }
+        )
+    return pd.DataFrame(rows, columns=["venue", "market_id", "category", "p", "y", "close_ts"])
