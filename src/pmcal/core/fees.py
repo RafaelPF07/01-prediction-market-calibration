@@ -18,6 +18,8 @@ Sources (checked October 2026, re-check before trusting numbers):
 
 from __future__ import annotations
 
+import math
+
 
 def kalshi_fee(
     price: float,
@@ -42,10 +44,13 @@ def kalshi_fee(
           a small epsilon, or use decimal.Decimal.
         - Validate inputs: raise ValueError for price outside (0, 1) or contracts < 0.
     """
-    raise NotImplementedError(
-        "Rafael: implement round_up(M * rate * C * P * (1-P)) with rate 0.07 taker / 0.0175 "
-        "maker; default M is 1 for taker and 0 for maker."
-    )
+    if (price >= 1) or (price <= 0):
+        raise ValueError
+    else:
+        raw_fee = (0.07 * contracts * price * (1 - price))
+        round = math.ceil(100 * raw_fee - 1e-9)
+        return round/100
+    
 
 
 def polymarket_fee(

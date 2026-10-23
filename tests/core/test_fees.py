@@ -6,7 +6,6 @@ import pytest
 
 from pmcal.core import fees
 
-pytestmark = pytest.mark.xfail(reason="core: not implemented yet", strict=False)
 
 
 def test_kalshi_taker_fee_at_half() -> None:
