@@ -21,14 +21,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from pmcal.models import GapResult, MatchCandidate, YesBook
+from pmcal.core.probability import walk_book
+from pmcal.models import GapResult, Level, MatchCandidate, YesBook
 
 FeeFn = Callable[[float, float], float]  # (price, size) -> total fee in dollars
+
+_SECONDS_PER_YEAR = 365 * 24 * 3600
 
 
 def pair_cost(yes_ask_a: float, yes_bid_b: float) -> float:
     """Gross cost of YES on A plus NO on B, per contract: yes_ask_a + (1 - yes_bid_b)."""
-    raise NotImplementedError("Rafael: one line, but write the test that proves the sign.")
+    return yes_ask_a + (1 - yes_bid_b)
 
 
 def gap_for_direction(
@@ -43,7 +46,23 @@ def gap_for_direction(
 
     Use probability.walk_book on both legs. The pair size is min(filled_yes, filled_no).
     """
-    raise NotImplementedError("Rafael: walk both books, compute VWAPs, fees per contract.")
+    yes_vwap, yes_filled = walk_book(book_yes.asks, size)
+    bid_vwap, no_filled = walk_book(book_no_side.bids, size)
+    filled = min(yes_filled, no_filled)
+
+    no_vwap = 1 - bid_vwap
+    gross_cost = yes_vwap + no_vwap
+    fees = (fee_yes(yes_vwap, filled) + fee_no(no_vwap, filled)) / filled
+    return gross_cost, fees, filled
+
+
+def _flip_book(book: YesBook) -> YesBook:
+    """Invert a YesBook so its YES corresponds to the other venue's NO: swap bids/asks and
+    replace every price with 1 - price (the asks, reversed, become the new bids and vice
+    versa, since 1 - price reverses the ranking of best-to-worst)."""
+    new_bids = tuple(Level(1 - lvl.price, lvl.size) for lvl in reversed(book.asks))
+    new_asks = tuple(Level(1 - lvl.price, lvl.size) for lvl in reversed(book.bids))
+    return YesBook(bids=new_bids, asks=new_asks)
 
 
 def cross_venue_gaps(
@@ -62,7 +81,34 @@ def cross_venue_gaps(
     Polymarket book first (bids <-> asks, price -> 1 - price). Carry match.flags into
     each GapResult and add "insufficient_depth" when filled < size.
     """
-    raise NotImplementedError("Rafael: both directions, flip if inverted, attach flags.")
+    if not match.same_direction:
+        poly_book = _flip_book(poly_book)
+
+    directions = [
+        ("buy_yes_kalshi_buy_no_poly", kalshi_book, poly_book, kalshi_fee, poly_fee),
+        ("buy_yes_poly_buy_no_kalshi", poly_book, kalshi_book, poly_fee, kalshi_fee),
+    ]
+    results: list[GapResult] = []
+    for direction, book_a, book_b, fee_a, fee_b in directions:
+        gross_cost, fees, filled = gap_for_direction(book_a, book_b, size, fee_a, fee_b)
+        net_edge = 1 - gross_cost - fees
+        flags = list(match.flags)
+        if filled < size:
+            flags.append("insufficient_depth")
+        results.append(
+            GapResult(
+                ts=ts,
+                kalshi_id=match.kalshi_id,
+                polymarket_id=match.polymarket_id,
+                direction=direction,
+                size=filled,
+                gross_cost=gross_cost,
+                fees=fees,
+                net_edge=net_edge,
+                flags=flags,
+            )
+        )
+    return results
 
 
 def annualised_edge(net_edge: float, cost: float, seconds_to_settlement: int) -> float:
@@ -71,4 +117,6 @@ def annualised_edge(net_edge: float, cost: float, seconds_to_settlement: int) ->
     Ask: why does a 1-cent edge on a market settling in 11 months beat nothing but lose to
     a UK savings account?
     """
-    raise NotImplementedError("Rafael: implement and guard seconds_to_settlement <= 0.")
+    if seconds_to_settlement <= 0:
+        raise ValueError("seconds_to_settlement must be positive")
+    return (net_edge / cost) * (_SECONDS_PER_YEAR / seconds_to_settlement)

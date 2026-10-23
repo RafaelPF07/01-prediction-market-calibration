@@ -7,8 +7,6 @@ import pytest
 from pmcal.core import arbitrage as arb
 from pmcal.models import Level, MatchCandidate, YesBook
 
-pytestmark = pytest.mark.xfail(reason="core: not implemented yet", strict=False)
-
 
 def zero_fee(price: float, size: float) -> float:
     return 0.0
