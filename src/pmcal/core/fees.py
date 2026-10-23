@@ -46,11 +46,15 @@ def kalshi_fee(
     """
     if (price >= 1) or (price <= 0):
         raise ValueError
-    else:
-        raw_fee = (0.07 * contracts * price * (1 - price))
-        round = math.ceil(100 * raw_fee - 1e-9)
-        return round/100
-    
+
+    rate = 0.0175 if maker else 0.07
+    if multiplier is None:
+        multiplier = 0.0 if maker else 1.0
+
+    raw_fee = multiplier * rate * contracts * price * (1 - price)
+    fee_cents = math.ceil(100 * raw_fee - 1e-9)
+    return fee_cents / 100
+
 
 
 def polymarket_fee(
@@ -75,10 +79,15 @@ def polymarket_fee(
         - Round to 5 decimal places. Decide: round half up, or round up? Write down why.
         - Symmetry check: fee(0.3) == fee(0.7). Write a test for it.
     """
-    raise NotImplementedError(
-        "Rafael: implement shares * fee_rate * (p*(1-p))**exponent (exponent=1 is the docs "
-        "formula), 0 for makers, rounded to 5 dp."
-    )
+    if (price >= 1) or (price <= 0):
+        raise ValueError
+
+    if maker:
+        return 0.0
+
+    raw_fee = shares * fee_rate * (price * (1 - price)) ** exponent
+    fee_units = math.ceil(100_000 * raw_fee - 1e-9)
+    return fee_units / 100_000
 
 
 def fee_per_contract(venue: str, price: float, size: float, **fee_params: float) -> float:
@@ -88,4 +97,12 @@ def fee_per_contract(venue: str, price: float, size: float, **fee_params: float)
     Hint: total fee / size, but note rounding makes this depend on size. Why does that matter
     for small arbitrage sizes?
     """
+    if venue == "kalshi":
+        total_fee = kalshi_fee(price, size, **fee_params)
+    elif venue == "polymarket":
+        total_fee = polymarket_fee(price, size, **fee_params)
+    else:
+        raise ValueError(f"unknown venue: {venue!r}")
+
+    return total_fee / size
     raise NotImplementedError("Rafael: dispatch to kalshi_fee / polymarket_fee and divide by size.")

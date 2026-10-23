@@ -7,7 +7,6 @@ import pytest
 from pmcal.core import fees
 
 
-
 def test_kalshi_taker_fee_at_half() -> None:
     # 0.07 * 100 * 0.5 * 0.5 = 1.75 (worked example from the fee schedule formula)
     assert fees.kalshi_fee(0.50, 100) == pytest.approx(1.75)

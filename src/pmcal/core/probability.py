@@ -11,10 +11,11 @@ Vocabulary (see CLAUDE.md "Domain primer"):
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import Literal
 
-from pmcal.models import Level, RawBook, YesBook
+from pmcal.models import BookSide, Level, RawBook, YesBook
 
 
 def kalshi_yes_book(raw: RawBook) -> YesBook:
@@ -29,7 +30,12 @@ def kalshi_yes_book(raw: RawBook) -> YesBook:
           granularity is at most 1/10 cent on some markets).
         - Predict: NO bids [0.55 x 10, 0.57 x 5] -> what is the best YES ask?
     """
-    raise NotImplementedError("Rafael: map NO bids to YES asks (1 - q), sort both sides.")
+    yes_bids = sorted(raw.side(BookSide.YES_BID), key=lambda lvl: lvl.price, reverse=True)
+    yes_asks = sorted(
+        (Level(round(1 - lvl.price, 4), lvl.size) for lvl in raw.side(BookSide.NO_BID)),
+        key=lambda lvl: lvl.price,
+    )
+    return YesBook(bids=tuple(yes_bids), asks=tuple(yes_asks))
 
 
 def polymarket_yes_book(raw: RawBook) -> YesBook:
@@ -38,17 +44,31 @@ def polymarket_yes_book(raw: RawBook) -> YesBook:
     Hint: the venue's sort order is the opposite of what you want. Sort explicitly and
     drop zero-size levels.
     """
-    raise NotImplementedError("Rafael: sort bids desc and asks asc, drop empty levels.")
+    bids = sorted(
+        (lvl for lvl in raw.side(BookSide.YES_BID) if lvl.size > 0),
+        key=lambda lvl: lvl.price,
+        reverse=True,
+    )
+    asks = sorted(
+        (lvl for lvl in raw.side(BookSide.YES_ASK) if lvl.size > 0),
+        key=lambda lvl: lvl.price,
+    )
+    return YesBook(bids=tuple(bids), asks=tuple(asks))
 
 
 def best_bid_ask(book: YesBook) -> tuple[float | None, float | None]:
     """Return (best_bid, best_ask). None for an empty side."""
-    raise NotImplementedError("Rafael: first element of each side or None.")
+    bid = book.bids[0].price if book.bids else None
+    ask = book.asks[0].price if book.asks else None
+    return bid, ask
 
 
 def mid_price(book: YesBook) -> float | None:
     """Simple mid. Return None if either side is empty or the book is crossed (bid > ask)."""
-    raise NotImplementedError("Rafael: (bid + ask) / 2 with the edge cases above.")
+    bid, ask = best_bid_ask(book)
+    if bid is None or ask is None or bid > ask:
+        return None
+    return (bid + ask) / 2
 
 
 def microprice(book: YesBook) -> float | None:
@@ -57,7 +77,11 @@ def microprice(book: YesBook) -> float | None:
     Question to answer before coding: if the bid has 1000 contracts and the ask 10, is the
     microprice closer to the bid or the ask? Why does that make sense?
     """
-    raise NotImplementedError("Rafael: implement the microprice formula.")
+    if not book.bids or not book.asks:
+        return None
+    bid, bid_size = book.bids[0].price, book.bids[0].size
+    ask, ask_size = book.asks[0].price, book.asks[0].size
+    return (bid * ask_size + ask * bid_size) / (bid_size + ask_size)
 
 
 def implied_probability(
@@ -76,7 +100,26 @@ def implied_probability(
         - "mid_then_last": mid if usable, else last.
     Return values must lie in [0, 1]; clip or reject, but decide which and say why.
     """
-    raise NotImplementedError("Rafael: implement the three methods and spread filter.")
+
+    def _mid() -> float | None:
+        if bid is None or ask is None:
+            return None
+        if ask - bid > max_spread:
+            return None
+        return (bid + ask) / 2
+
+    if method == "mid":
+        value = _mid()
+    elif method == "last":
+        value = last
+    else:
+        value = _mid()
+        if value is None:
+            value = last
+
+    if value is None:
+        return None
+    return min(1.0, max(0.0, value))
 
 
 def remove_overround(
@@ -91,7 +134,12 @@ def remove_overround(
     Ask yourself: which method treats longshots more harshly? Link this to the
     favourite-longshot bias in calibration.py.
     """
-    raise NotImplementedError("Rafael: implement both normalisations.")
+    total = sum(prices)
+    n = len(prices)
+    if method == "multiplicative":
+        return [p / total for p in prices]
+    overround = total - 1
+    return [p - overround / n for p in prices]
 
 
 def walk_book(levels: Sequence[Level], size: float) -> tuple[float, float]:
@@ -103,4 +151,18 @@ def walk_book(levels: Sequence[Level], size: float) -> tuple[float, float]:
     This is the difference between a quoted gap and a tradeable gap: quotes are for the
     top level only.
     """
-    raise NotImplementedError("Rafael: consume levels in order until size is filled.")
+    if not levels:
+        return math.nan, 0.0
+
+    filled = 0.0
+    cost = 0.0
+    for lvl in levels:
+        if filled >= size:
+            break
+        take = min(lvl.size, size - filled)
+        cost += take * lvl.price
+        filled += take
+
+    if filled == 0.0:
+        return math.nan, 0.0
+    return cost / filled, filled

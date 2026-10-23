@@ -12,8 +12,6 @@ from pmcal.clients import polymarket as pm
 from pmcal.core import probability as pr
 from pmcal.models import Level, YesBook
 
-pytestmark = pytest.mark.xfail(reason="core: not implemented yet", strict=False)
-
 
 def _kbook() -> YesBook:
     return pr.kalshi_yes_book(k.parse_orderbook(load("kalshi_orderbook.json"), "T", 0))
