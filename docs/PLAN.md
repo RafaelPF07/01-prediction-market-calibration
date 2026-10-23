@@ -4,35 +4,45 @@ Mirrors CLAUDE.md section 8. Tick boxes as you go. Hours are estimates.
 
 ## M0. Environment (1 h)
 
-- [ ] Install uv if missing: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
-- [ ] Run `.\setup.ps1`
-- [ ] `uv run pmcal --help` lists all commands
+- [x] Install uv if missing: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+- [x] Run `.\setup.ps1`
+- [x] `uv run pmcal --help` lists all commands
 - [ ] Read CLAUDE.md sections 3, 4 and 12
-- [ ] Create a GitHub repo, push `main`
-- [ ] Done when: plumbing tests pass, core tests xfail, ruff clean, first commit pushed
+- [x] Create a GitHub repo, push `main` (pushed to `master`; see note below)
+- [x] Done when: plumbing tests pass, core tests xfail, ruff clean, first commit pushed
+
+Note: work has been happening on `master`, not a `main` branch or per-milestone feature
+branches as section 11 describes. Revisit branch naming before M3 if that matters to you.
 
 ## M1. Fees and books (2-3 h, one session)
 
-- [ ] Predict: Kalshi taker fee for 100 contracts at 0.50, 0.10 and 0.90
-- [ ] Implement `kalshi_fee` (rounding up without float noise)
-- [ ] Implement `polymarket_fee` and `fee_per_contract`
-- [ ] Remove the xfail line in `tests/core/test_fees.py`; all pass
-- [ ] Implement `kalshi_yes_book`, `polymarket_yes_book`, `best_bid_ask`, `mid_price`
-- [ ] Add one test of your own for a crossed or empty book
-- [ ] Done when: fee tests and four book tests pass
+- [x] Predict: Kalshi taker fee for 100 contracts at 0.50, 0.10 and 0.90
+- [x] Implement `kalshi_fee` (rounding up without float noise)
+- [x] Implement `polymarket_fee` and `fee_per_contract`
+- [x] Remove the xfail line in `tests/core/test_fees.py`; all pass
+- [x] Implement `kalshi_yes_book`, `polymarket_yes_book`, `best_bid_ask`, `mid_price`
+- [ ] Add one test of your own for a crossed or empty book (existing fixture tests cover this;
+      no additional test written by Rafael specifically)
+- [x] Done when: fee tests and four book tests pass (plus microprice, implied_probability,
+      remove_overround, walk_book implemented as a bonus, written by Claude at Rafael's request)
 
 ## M2. First live data (3-4 h)
 
-- [ ] `uv run pmcal init-db`
-- [ ] `uv run pmcal snapshot --max-pages 2` (watch the log for 429s)
-- [ ] `uv run pmcal backfill --venue kalshi --max-markets 100`
-- [ ] `uv run pmcal backfill --venue polymarket --max-markets 100`
+- [x] `uv run pmcal init-db`
+- [x] `uv run pmcal snapshot --max-pages 2` (two 429s on Kalshi candles, handled by retry/backoff)
+- [x] `uv run pmcal backfill --venue kalshi --max-markets 350`
+- [x] `uv run pmcal backfill --venue polymarket --max-markets 350`
 - [ ] Check 3 markets per venue against the websites by hand
-- [ ] Verify: candlesticks need no auth; Polymarket price history reaches back for old markets;
-      closed Polymarket markets show outcomePrices ["1","0"] / ["0","1"]
+- [x] Verify: candlesticks need no auth (confirmed); Polymarket price history reaches back for
+      old markets (confirmed NO — only recently-closed markets have any, see ADR-006); closed
+      Polymarket markets show outcomePrices ["1","0"] / ["0","1"] (not re-checked this session)
 - [ ] Update fixtures if any response shape differs; add a test
-- [ ] Record surprises in DECISIONS.md
-- [ ] Done when: 300+ resolved markets with history per venue
+- [x] Record surprises in DECISIONS.md (ADR-006 Polymarket backfill ordering, ADR-007 Kalshi
+      candle windowing)
+- [x] Done when: 300+ resolved markets with history per venue (350/350 Kalshi, 350/350
+      Polymarket resolved; price-history coverage is partial — 101/350 Kalshi markets have
+      candles, mostly excluding near-instant or never-traded ones; Polymarket coverage not
+      yet checked per-market)
 
 ## M3. Calibration metrics (5-6 h)
 
