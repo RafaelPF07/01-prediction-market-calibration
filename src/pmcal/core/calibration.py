@@ -176,7 +176,27 @@ def bootstrap_ci(
 
     Use np.random.default_rng(seed) so results are reproducible.
     """
-    raise NotImplementedError("Rafael: resample, recompute, take alpha/2 and 1-alpha/2 quantiles.")
+    p_arr = _as_float_array(p)
+    y_arr = _as_float_array(y)
+    rng = np.random.default_rng(seed)
+    n = len(p_arr)
+    stats = np.empty(n_boot, dtype=np.float64)
+
+    if groups is None:
+        for i in range(n_boot):
+            idx = rng.integers(0, n, size=n)
+            stats[i] = metric(p_arr[idx], y_arr[idx])
+    else:
+        groups_arr = np.asarray(groups)
+        unique_groups = np.unique(groups_arr)
+        group_indices = {g: np.flatnonzero(groups_arr == g) for g in unique_groups}
+        for i in range(n_boot):
+            drawn = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+            idx = np.concatenate([group_indices[g] for g in drawn])
+            stats[i] = metric(p_arr[idx], y_arr[idx])
+
+    lo, hi = np.quantile(stats, [alpha / 2, 1 - alpha / 2])
+    return float(lo), float(hi)
 
 
 def favourite_longshot_table(
@@ -192,7 +212,21 @@ def favourite_longshot_table(
     (low p) lose more per dollar than favourites. Ignore fees here; add them as a
     second column later if you want.
     """
-    raise NotImplementedError("Rafael: bucket by price and compute realised returns.")
+    p_arr = _as_float_array(p)
+    y_arr = _as_float_array(y)
+    edge_arr = np.asarray(edges, dtype=np.float64)
+    idx = _assign_bins(p_arr, edge_arr)
+
+    df = pd.DataFrame({"p": p_arr, "y": y_arr, "bin": idx})
+    grouped = df.groupby("bin").agg(
+        n=("p", "size"), mean_price=("p", "mean"), win_rate=("y", "mean")
+    )
+    grouped["bin_lower"] = edge_arr[grouped.index]
+    grouped["bin_upper"] = edge_arr[grouped.index + 1]
+    grouped["return_per_dollar"] = grouped["win_rate"] / grouped["mean_price"] - 1
+    return grouped.reset_index(drop=True)[
+        ["bin_lower", "bin_upper", "n", "mean_price", "win_rate", "return_per_dollar"]
+    ]
 
 
 def price_at_horizon(
