@@ -88,3 +88,22 @@ first. GitHub repo work has all been on `master`, not `main` or per-milestone br
 Next: pull a wider/differently-targeted Polymarket sample (mirroring the Kalshi category
 fix) to find real cross-venue pairs, then do the actual rule-text-reading confirm/reject
 step for M5; after that M6's `pmcal gaps` can run on confirmed pairs for real.
+
+Same-day follow-up: used Polymarket's `/public-search?q=...` (no clean category filter
+there, unlike Kalshi) to search for specific topics the Kalshi political sample covers.
+Found a real match family -- Kalshi's `KXFEDDECISION-26DEC-*` (5 brackets: Hike >25bps/25bps,
+Hold, Cut 25bps/>25bps) against Polymarket's "Fed Decision in December?" event (same 5
+brackets). Fetched and stored both sets of 5 real markets; found a third matching bug along
+the way -- numbers was built from question+rules_text combined, so each venue's incidental
+rules-text number (exact meeting day-of-month) tanked this genuinely identical pair's score
+to 0.27. Fixed (numbers now from question only), regression-tested, pair now scores
+0.91-0.92. Rerunning `pmcal match` found 105 candidates total, including the 5 real Fed
+pairs. Spot-checked a few others by hand: mostly more shared-template false positives, plus
+one genuine near-miss (a "who recognizes Palestine" Australia bracket vs a Polymarket
+US-specific question) that the matcher can't catch because MatchFeatures.entities is defined
+but never populated. Also found the matcher can't distinguish "hike" from "cut" direction,
+so each Fed bracket matches both its correct counterpart and the opposite-direction one at
+nearly the same score. All recorded in ADR-009.
+Next: read the KXFEDDECISION rule text pairs and the rest of the 105 stored candidates by
+hand, confirm/reject via `pmcal confirm-match` (picking the correct direction per bracket),
+then M6's `pmcal gaps` can finally run on real confirmed pairs.

@@ -80,20 +80,23 @@ branches as section 11 describes. Revisit branch naming before M3 if that matter
 - [ ] Confirm/reject via CLI; record precision in DECISIONS.md -- 0 confirmed so far
 - [x] Add a test for every false match you saw (shared-deadline-template false match fixed
       and regression-tested, ADR pending)
-- [ ] Done when: 15+ confirmed pairs, matching tests pass -- tests pass; 0 pairs confirmed.
-      Written by Claude at Rafael's request. Found and fixed two real false-match bugs: (1)
-      fuzzy-matching on question+rules_text let boilerplate rules text ("...the market
-      resolves to Yes if...") inflate similarity between unrelated markets; (2) markets
-      sharing the generic "Will X by December 31, 2026?" template scored similar purely from
-      the shared deadline, even with zero real subject overlap. Also added
-      `KalshiClient.list_series(category)` + `--kalshi-category` snapshot flag (ADR-008)
-      since the unscoped open-markets listing was ~97% one combinatorial sports series,
-      leaving no room for politics markets to appear in a page-limited snapshot. After both
-      fixes, a live `pmcal match --min-score 0.75` against 3,036 real Kalshi political
-      markets found 0 false positives (down from 6) and 0 confirmable real pairs -- this
-      specific Polymarket sample (~1000 markets, mostly 2028 primary nominations) doesn't
-      currently overlap with what's open on Kalshi politics. Revisit with a larger or
-      differently-filtered Polymarket sample.
+- [ ] Done when: 15+ confirmed pairs, matching tests pass -- tests pass; 0 pairs confirmed yet
+      (105 candidates stored, ready to review). Written by Claude at Rafael's request. Found
+      and fixed three real false-match/false-negative bugs: (1) fuzzy-matching on
+      question+rules_text let boilerplate rules text inflate similarity between unrelated
+      markets; (2) markets sharing the generic "Will X by December 31, 2026?" template
+      scored similar purely from the shared deadline; (3) incidental numbers in rules_text
+      (an exact meeting day-of-month) dragged a genuinely identical Fed-decision pair's
+      score down to 0.27. Also added `KalshiClient.list_series(category)` +
+      `--kalshi-category` snapshot flag (ADR-008). After all fixes, used Polymarket's
+      `/public-search` to find a real match family: Kalshi's `KXFEDDECISION-26DEC-*` 5
+      brackets against Polymarket's "Fed Decision in December?" event (same 5 brackets) --
+      these now score 0.91-0.92 and are stored as candidates. Known remaining gaps: the
+      matcher can't tell "hike" from "cut" direction (each bracket matches both the right
+      and wrong-direction counterpart at similar scores), and has no entity extraction (a
+      "Who recognizes Palestine" Australia bracket vs a US-specific Polymarket question
+      scored as a near-miss, not caught). See ADR-009. Next: Rafael reads rule texts and
+      runs `pmcal confirm-match` on the 105 stored candidates, picking correct directions.
 
 ## M6. Gaps after fees (4-5 h)
 
