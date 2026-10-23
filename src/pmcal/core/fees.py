@@ -87,20 +87,23 @@ def polymarket_fee(
 
     raw_fee = shares * fee_rate * (price * (1 - price)) ** exponent
     fee_units = math.ceil(100_000 * raw_fee - 1e-9)
-    return fee_units / 100_000
+    return float(fee_units) / 100_000
 
 
-def fee_per_contract(venue: str, price: float, size: float, **fee_params: float) -> float:
+def fee_per_contract(
+    venue: str, price: float, size: float, **fee_params: float | bool | None
+) -> float:
     """Fee per contract/share for an order of `size` at `price` on `venue`.
 
     Used by arbitrage.py so it can compare venues per $1 of payout.
     Hint: total fee / size, but note rounding makes this depend on size. Why does that matter
     for small arbitrage sizes?
     """
+    total_fee: float
     if venue == "kalshi":
-        total_fee = kalshi_fee(price, size, **fee_params)
+        total_fee = kalshi_fee(price, size, **fee_params)  # type: ignore[arg-type]
     elif venue == "polymarket":
-        total_fee = polymarket_fee(price, size, **fee_params)
+        total_fee = polymarket_fee(price, size, **fee_params)  # type: ignore[arg-type]
     else:
         raise ValueError(f"unknown venue: {venue!r}")
 
