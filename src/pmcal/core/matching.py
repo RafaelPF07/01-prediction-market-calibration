@@ -40,6 +40,49 @@ _ABBREVIATIONS = {
     "cpi": "consumer price index",
 }
 
+_TEMPLATE_WORDS = frozenset(
+    {
+        "will",
+        "a",
+        "an",
+        "the",
+        "to",
+        "by",
+        "in",
+        "on",
+        "of",
+        "for",
+        "is",
+        "are",
+        "be",
+        "if",
+        "then",
+        "this",
+        "that",
+        "market",
+        "resolves",
+        "resolve",
+        "yes",
+        "no",
+        "and",
+        "or",
+        "at",
+        "new",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    }
+)
+
 _GT_WORDS = r"\b(above|more than|greater than|exceeds|over)\b"
 _GTE_WORDS = r"\b(at least|or higher|or more)\b"
 _LT_WORDS = r"\b(below|less than|under)\b"
@@ -116,6 +159,16 @@ def extract_features(market: Market) -> MatchFeatures:
     )
 
 
+def _content_tokens(normalised_text: str) -> set[str]:
+    """Tokens with the generic "Will X happen by <month> <day>, <year>?" template words,
+    month names and bare numbers removed, leaving the words that actually name the event."""
+    return {
+        token
+        for token in normalised_text.split()
+        if token not in _TEMPLATE_WORDS and not token.isdigit()
+    }
+
+
 def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
     """Score in [0, 1]. Suggested: rapidfuzz.fuzz.token_set_ratio / 100 on text, then
     penalise number or date mismatches hard (a CPI 3.0 vs 3.1 bracket is a different bet)."""
@@ -126,6 +179,19 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
         score *= 0.5
     if a.negated != b.negated:
         score *= 0.5
+
+    # Many markets share the same "Will X happen by <date>?" template and the same
+    # deadline, with zero real overlap in what X actually is (e.g. "Will a new Supreme
+    # Court justice be confirmed by Dec 31, 2026?" vs "Will OpenAI IPO by December 31
+    # 2026?"). The number check above doesn't catch this because the shared date numbers
+    # match exactly; only the template, not the subject, is shared. Require some overlap
+    # in the non-template content words too.
+    content_a, content_b = _content_tokens(a.normalised_text), _content_tokens(b.normalised_text)
+    if content_a and content_b:
+        overlap = len(content_a & content_b) / min(len(content_a), len(content_b))
+        if overlap < 0.2:
+            score *= 0.3
+
     return max(0.0, min(1.0, score))
 
 

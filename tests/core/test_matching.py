@@ -49,6 +49,17 @@ def test_similarity_threshold_mismatch_is_low() -> None:
     assert mt.similarity(fa, fb) < 0.5
 
 
+def test_similarity_rejects_shared_deadline_template() -> None:
+    """Found on real data (2026-10-23): a Kalshi SCOTUS-confirmation market and a Polymarket
+    OpenAI-IPO market both scored ~0.8 similar, purely from sharing the generic "Will X
+    happen by December 31, 2026?" template and the same deadline -- the number-mismatch
+    check doesn't catch it because the shared date numbers are equal, not different."""
+    a = Market(Venue.KALSHI, "a", "Will a new Supreme Court justice be confirmed by Dec 31, 2026?")
+    b = Market(Venue.POLYMARKET, "b", "Will OpenAI IPO by December 31 2026?")
+    fa, fb = mt.extract_features(a), mt.extract_features(b)
+    assert mt.similarity(fa, fb) < 0.5
+
+
 def test_settlement_flags_close_gap() -> None:
     a = Market(Venue.KALSHI, "a", "x", close_ts=0, rules_text="r")
     b = Market(Venue.POLYMARKET, "b", "x", close_ts=3 * 86400, rules_text="r")
