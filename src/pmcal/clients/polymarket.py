@@ -241,12 +241,23 @@ class PolymarketClient:
         max_pages: int | None = None,
         extra: dict[str, Any] | None = None,
     ) -> Iterator[dict[str, Any]]:
+        if closed:
+            # /markets/keyset returns closed markets oldest-first with no sort control.
+            # Polymarket's prices-history API only retains data for recently-closed
+            # markets (verified: a market closed the same day has history, one from
+            # 2020/2021 returns an empty "data" list). Use the non-keyset /markets
+            # endpoint instead, which supports order + offset, so backfill sees the
+            # markets most likely to still have usable price history first. See
+            # docs/DECISIONS.md ADR-006.
+            yield from self._iter_markets_recent_first(page_size, max_pages, extra)
+            return
+
         cursor: str | None = None
         pages = 0
         while True:
             params: dict[str, Any] = {
                 "limit": min(page_size, 100),
-                "closed": "true" if closed else "false",
+                "closed": "false",
                 "after_cursor": cursor,
                 **(extra or {}),
             }
@@ -255,6 +266,32 @@ class PolymarketClient:
             pages += 1
             cursor = data.get("next_cursor") or None
             if not cursor or (max_pages is not None and pages >= max_pages):
+                return
+
+    def _iter_markets_recent_first(
+        self,
+        page_size: int,
+        max_pages: int | None,
+        extra: dict[str, Any] | None,
+    ) -> Iterator[dict[str, Any]]:
+        offset = 0
+        pages = 0
+        while True:
+            params: dict[str, Any] = {
+                "limit": min(page_size, 100),
+                "offset": offset,
+                "closed": "true",
+                "order": "closedTime",
+                "ascending": "false",
+                **(extra or {}),
+            }
+            page = self.gamma.get_json("/markets", params)
+            if not page:
+                return
+            yield from page
+            offset += len(page)
+            pages += 1
+            if len(page) < params["limit"] or (max_pages is not None and pages >= max_pages):
                 return
 
     def get_market(self, market_id: str) -> dict[str, Any]:

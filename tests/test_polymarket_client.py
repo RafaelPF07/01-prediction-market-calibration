@@ -96,6 +96,28 @@ def test_iter_markets_keyset_pagination() -> None:
     assert ids == ["501", "502", "503"]
 
 
+def test_iter_markets_closed_uses_recent_first_endpoint() -> None:
+    """Polymarket's price-history API only retains data for recently-closed markets
+    (verified by hand: a market closed today has history, one from 2020/2021 doesn't).
+    Closed backfill must hit /markets ordered by closedTime desc, not the oldest-first
+    /markets/keyset. See docs/DECISIONS.md ADR-006."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        assert params["order"] == "closedTime"
+        assert params["ascending"] == "false"
+        offset = int(params.get("offset", "0"))
+        if offset == 0:
+            return httpx.Response(200, json=_markets("polymarket_markets_page1.json"))
+        return httpx.Response(200, json=_markets("polymarket_markets_page2.json"))
+
+    ids = [
+        m["id"]
+        for m in _client({"/markets": handler}).iter_markets(closed=True, page_size=2)
+    ]
+    assert ids == ["501", "502", "503"]
+
+
 def test_get_book_sends_token_id() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["token_id"] == "TOK"

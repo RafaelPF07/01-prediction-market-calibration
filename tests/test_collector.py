@@ -35,9 +35,7 @@ def _kalshi() -> KalshiClient:
 
 
 def _poly() -> PolymarketClient:
-    def markets(request: httpx.Request) -> httpx.Response:
-        if request.url.params.get("closed") == "true":
-            return httpx.Response(200, json=load("polymarket_markets_closed.json"))
+    def open_markets(request: httpx.Request) -> httpx.Response:
         page = (
             "polymarket_markets_page2.json"
             if request.url.params.get("after_cursor")
@@ -45,9 +43,15 @@ def _poly() -> PolymarketClient:
         )
         return httpx.Response(200, json=load(page))
 
+    def closed_markets(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("offset") == "0":
+            return httpx.Response(200, json=load("polymarket_markets_closed.json")["markets"])
+        return httpx.Response(200, json=[])
+
     t = router(
         {
-            "/markets/keyset": markets,
+            "/markets/keyset": open_markets,
+            "/markets": closed_markets,
             "/book": load("polymarket_book.json"),
             "/v2/prices-history": load("polymarket_prices_history_v2_page2.json"),
         }

@@ -62,3 +62,55 @@ Status: proposed
 Options: mid at horizon; last trade at horizon; Kalshi candle trade close vs bid/ask close;
 Polymarket price history (which the docs do not define precisely as mid or last).
 Decide with data from M2 and write the reasoning here.
+
+## ADR-006: backfill closed Polymarket markets newest-first
+
+Date: 2026-10-23
+Status: accepted
+Context: M2 backfill (100 closed markets via `iter_markets(closed=True)`, which hit
+`/markets/keyset`) returned 100 resolutions but 0 price points. Checked by hand: Polymarket's
+`/v2/prices-history` returns `{"data": []}` for a token from a market closed in 2020/2021, but
+real bucketed prices for a token from a market closed the same day. `/markets/keyset` has no
+sort control and returns closed markets oldest-first, so the collector was systematically
+fetching the markets least likely to have any usable price history. This answers the
+"unverified: how far back does Polymarket price history go" item in CLAUDE.md section 6.2:
+not very far — effectively only recently-closed markets are safe to backfill for history.
+Decision: for `closed=True`, `PolymarketClient.iter_markets` now calls `/markets` (not
+`/markets/keyset`) with `order=closedTime&ascending=false`, paginated via `offset` (which the
+keyset endpoint rejects but `/markets` accepts). Open-market listing (`closed=False`) is
+unchanged and still uses the keyset endpoint.
+Alternatives: keep keyset order and filter out empty-history markets afterward (simpler code,
+wastes most of every backfill batch on markets that can never score); request raw Gamma
+`outcomePrices` as a last-resort single-point "forecast" for old markets instead of a real
+price history (loses the whole point of scoring at a fixed horizon before close).
+Consequences: resolved-market sample is now biased toward recent markets, which also biases
+toward categories/venues currently popular on Polymarket. State this as a limitation in
+WRITEUP.md. If deeper history is ever needed, the CLOB `/prices-history` endpoint (different
+from Data API v2) might retain more depth per market — unverified, would need its own check.
+
+## ADR-007: Kalshi candle window is market lifetime, not a fixed lookback
+
+Date: 2026-10-23
+Status: accepted
+Context: `backfill --venue kalshi --max-markets 350` returned 350 resolutions but only 181
+price points, and checking the database showed 786/850 stored Kalshi markets had zero price
+history. Most of those are short-lived sports/esports markets (e.g. `KXISLGAME-...`,
+`KXCS2MAP-...`) that trade for a couple of hours total. The collector was requesting **hourly**
+candles over a fixed **14-day** lookback window regardless of how long the market actually
+ran, so almost every hourly bucket for a 2-hour-lived market had no trade in it. Tried fixing
+by requesting 1-minute candles over the full 14-day window instead; Kalshi's API rejected it
+with `"max candlesticks: 5000"` (14 days of 1-min bars = 20,160 bars).
+Decision: `backfill_kalshi_resolved` now windows candles to the market's own lifetime
+(`open_ts` to `close_ts`), capped at `lookback_days`, and picks the finest interval (1, 60 or
+1440 minutes — Kalshi's only documented options) that keeps the request under the
+5000-candle cap for that window. The `period_interval` parameter was removed since the
+interval is now derived, not chosen by the caller.
+Alternatives: keep a fixed window and accept the data gap, filtering sparse markets out later
+by a volume/liquidity rule (defers the fix to M3/M4 inclusion-rule work, but then "inclusion
+rule" would really be masking a collection bug, not a real methodology choice); always use
+1-minute candles and cap the window instead of the interval (would silently truncate long
+political/economic markets to their last ~3.5 days only, losing most of their real history).
+Consequences: short-lived markets now get real price history; long-running markets (politics,
+weather series) still get at most `lookback_days` of hourly-or-coarser history, same as
+before. Worth re-checking market-category mix after a larger backfill to confirm the fix
+actually improved coverage, not just moved where the gap sits.

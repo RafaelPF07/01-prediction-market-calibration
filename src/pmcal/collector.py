@@ -106,6 +106,20 @@ def snapshot_polymarket(
     return stats
 
 
+_MAX_CANDLES_PER_REQUEST = 5000
+_CANDLE_INTERVALS_MIN = (1, 60, 1440)  # Kalshi's documented period_interval options
+
+
+def _pick_candle_interval(window_seconds: float) -> int:
+    """Finest Kalshi candle interval (minutes) that keeps a window under the API's
+    5000-candles-per-request cap."""
+    window_minutes = window_seconds / 60
+    for interval in _CANDLE_INTERVALS_MIN:
+        if window_minutes / interval <= _MAX_CANDLES_PER_REQUEST:
+            return interval
+    return _CANDLE_INTERVALS_MIN[-1]
+
+
 def backfill_kalshi_resolved(
     client: KalshiClient,
     store: Store,
@@ -113,10 +127,14 @@ def backfill_kalshi_resolved(
     min_settled_ts: int | None = None,
     max_markets: int = 500,
     lookback_days: int = 14,
-    period_interval: int = 60,
     historical: bool = False,
 ) -> RunStats:
-    """Fetch settled markets, store outcomes, and pull hourly candles before close."""
+    """Fetch settled markets, store outcomes, and pull candles before close.
+
+    Candle window is the market's own lifetime (open_ts..close_ts), capped at
+    lookback_days, with the finest interval (1/60/1440 min) that fits Kalshi's
+    5000-candle-per-request limit for that window. See DECISIONS.md ADR-007.
+    """
     stats = RunStats(Venue.KALSHI.value)
     run_id = store.start_run(stats.venue, "backfill")
     raw: list[dict[str, object]] = []
@@ -136,14 +154,24 @@ def backfill_kalshi_resolved(
     for market in markets:
         if market.close_ts is None or market.series_id is None:
             continue
-        start = market.close_ts - lookback_days * 24 * 3600
+        # Use the market's actual trading lifetime, capped at lookback_days, instead of
+        # always pulling a fixed 14-day window: a short-lived sports market (open for a
+        # couple of hours) gets almost no hourly candles over 14 days, so hourly-over-fixed-
+        # window silently starved most Kalshi markets of price history (see DECISIONS.md
+        # ADR-007). Pick the finest interval (1/60/1440 min) that stays under Kalshi's
+        # 5000-candle-per-request cap for that window.
+        max_lookback = lookback_days * 24 * 3600
+        lifetime = market.close_ts - (market.open_ts or (market.close_ts - max_lookback))
+        window = min(lifetime, max_lookback)
+        start = market.close_ts - window
+        interval = _pick_candle_interval(window)
         try:
             pts = client.get_candlesticks(
                 market.series_id,
                 market.market_id,
                 start,
                 market.close_ts,
-                period_interval,
+                interval,
                 historical=historical,
             )
             stats.price_points += store.upsert_price_history(pts)
