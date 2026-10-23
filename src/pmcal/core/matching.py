@@ -141,12 +141,18 @@ def extract_features(market: Market) -> MatchFeatures:
     # Rules text tends to end in boilerplate ("...the market resolves to Yes if...") that is
     # nearly identical across unrelated markets; fuzzy-matching on it would score two
     # unrelated markets as similar just because they share that boilerplate. Use the question
-    # alone for the text that similarity() compares, but pull numbers/dates/comparator from
-    # question + rules combined, since the precise threshold sometimes only appears there.
+    # alone for the text that similarity() compares AND for the hard number-mismatch check:
+    # rules_text often repeats the question's number but adds its own incidental ones (an
+    # exact meeting day-of-month, a specific calendar date) that differ between venues'
+    # wording even for a genuinely identical bet -- found on real data, where a Kalshi and
+    # Polymarket market both betting on "Fed cuts 25bps in December 2026" scored only 0.27
+    # similar because their rules text mentioned different meeting-day numbers. Comparator
+    # and dates still read question + rules, since the precise wording sometimes only
+    # appears there and they don't suffer the same false-mismatch problem.
     raw = f"{market.question} {market.rules_text or ''}"
     negated = bool(re.search(r"\bnot\b|n't\b", raw.lower()))
     normalised = normalise_question(market.question)
-    numbers = tuple(float(n) for n in re.findall(r"\d+(?:\.\d+)?", normalise_question(raw)))
+    numbers = tuple(float(n) for n in re.findall(r"\d+(?:\.\d+)?", normalised))
     dates = tuple(re.findall(r"\d{4}-\d{2}-\d{2}", raw))
     comparator = _extract_comparator(normalise_question(raw))
     return MatchFeatures(

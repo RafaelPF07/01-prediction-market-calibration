@@ -49,6 +49,29 @@ def test_similarity_threshold_mismatch_is_low() -> None:
     assert mt.similarity(fa, fb) < 0.5
 
 
+def test_similarity_ignores_incidental_rules_text_numbers() -> None:
+    """Found on real data (2026-10-23): a real Kalshi/Polymarket Fed-decision pair scored
+    only 0.27 similar because each venue's rules_text mentions a different incidental number
+    (exact meeting day-of-month) even though both questions agree on the number that
+    actually matters (25bps). Numbers must come from the question alone, not rules_text."""
+    kalshi = Market(
+        Venue.KALSHI,
+        "k",
+        "Will the Federal Reserve Cut rates by 25bps at their December 2026 meeting?",
+        rules_text="If the Federal Reserve does a Cut of 25bps on December 09, 2026, "
+        "then the market resolves to Yes.",
+    )
+    poly = Market(
+        Venue.POLYMARKET,
+        "p",
+        "Will the Fed decrease interest rates by 25 bps after the December 2026 meeting?",
+        rules_text="This market will resolve based on the FOMC's statement after its "
+        "meeting scheduled for December 8-9, 2026.",
+    )
+    fk, fp = mt.extract_features(kalshi), mt.extract_features(poly)
+    assert mt.similarity(fk, fp) >= 0.75
+
+
 def test_similarity_rejects_shared_deadline_template() -> None:
     """Found on real data (2026-10-23): a Kalshi SCOTUS-confirmation market and a Polymarket
     OpenAI-IPO market both scored ~0.8 similar, purely from sharing the generic "Will X

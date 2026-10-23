@@ -142,27 +142,39 @@ series fetch took several minutes) -- worth adding a per-series page cap or a sh
 list (e.g. only series with recent activity) if this is used routinely rather than for one-off
 matching research.
 
-## ADR-009: M5 matching precision so far -- 0/0 confirmed, not 15/20
+## ADR-009: M5 matching precision -- real Fed-decision pairs found, still 0 confirmed
 
 Date: 2026-10-23
-Status: proposed (revisit once a bigger/different Polymarket sample is pulled)
-Context: M5's done-criterion is 15+ confirmed pairs out of 20+ reviewed. After fixing the two
-false-match bugs (boilerplate rules text, shared-deadline template -- see the matching.py
-commits), a live `pmcal match --min-score 0.75` against 3,036 real Kalshi political markets
-(pulled via `--kalshi-category Politics`, ADR-008) and ~1,000 Polymarket open markets found
-0 candidates at all, not 15+ confirmed ones.
-Decision: record this honestly rather than force a result. Manually checking samples from
-both venues (section above) shows this is a real data-coverage gap, not a scoring bug: the
-Polymarket sample pulled at snapshot time happened to be dominated by "who wins the 2028
-Democratic presidential nomination" per-candidate markets, which Kalshi's political series
-in this sample didn't have a matching contract for (no Kalshi KXPRES2028-style series showed
-up in the 3,036). The matching logic itself is validated against the fixture-based Fed-pair
-test and against two real false positives found and fixed.
-Alternatives considered: lower min_score further to force matches (rejected -- confirmed in
-this session that doing so just surfaces more false positives of the same shared-template
-kind, not real pairs); confirm a deliberately loose/wrong pair just to hit the number
-(rejected outright -- defeats the entire purpose of the matching step).
-Consequences: M5's checklist is code-complete but not data-complete. Next attempt should pull
-a wider or more targeted Polymarket sample (e.g. by tag/category, mirroring the Kalshi
-category fix) covering the same current events as the 3,036 Kalshi political markets, then
-rerun `pmcal match` and do the actual rule-text reading and confirm/reject.
+Status: proposed (0 pairs confirmed yet -- confirming is Rafael's manual step)
+Context: M5's done-criterion is 15+ confirmed pairs out of 20+ reviewed. A first live
+`pmcal match --min-score 0.75` against 3,036 Kalshi political markets (ADR-008) and ~1,000
+generic Polymarket open markets found 0 candidates: the Polymarket sample happened to be
+dominated by 2028 presidential-nomination markets with no Kalshi counterpart present.
+Targeted search (Gamma `/public-search?q=...` for specific topics the Kalshi sample covers,
+since Polymarket has no clean category filter like Kalshi's `/series?category=`) found a
+genuine match family: Kalshi's `KXFEDDECISION-26DEC-*` brackets (Hike >25bps / Hike 25bps /
+Hold / Cut 25bps / Cut >25bps) against Polymarket's "Fed Decision in December?" event, which
+has the identical five brackets. Fetched and stored both sets of 5 markets, reran
+`pmcal match`: found the correct pairs at 0.92/0.91 similarity -- but also found a second
+matching bug along the way (see the matching.py commit after this one): rules_text brings in
+incidental numbers (an exact meeting day-of-month) that differ between venues' wording even
+for a genuinely identical bet, which had been dragging the real Fed pair's score down to 0.27
+before the fix.
+Known limitation surfaced while spot-checking the wider candidate list: the matcher cannot
+tell "hike" from "cut" (no directional keyword extraction, only magnitude), so each Kalshi
+Fed bracket matched BOTH the correct Polymarket bracket and the opposite-direction one at
+nearly the same score -- a human has to pick the right one. Also found a near-miss, not a
+clean false positive: "Who will recognize Palestine?" (Kalshi, an Australia bracket) vs
+"Will the US recognize Palestine before 2027?" (Polymarket) -- same topic, different country.
+`MatchFeatures.entities` is defined but never populated, so the matcher has no way to catch
+a country/entity mismatch; this is a known gap, not a new bug to fix now.
+Decision: record the real finding and the remaining limitations honestly. The Fed-decision
+pairs are the first strong, code-and-eyeball-verified candidates this project has found; they
+are stored as `status=candidate` in the `matches` table, ready for Rafael to review the rule
+texts and run `pmcal confirm-match` himself, picking the correct direction for each bracket.
+Consequences: M5 is closer to done but still not at 15 confirmed pairs. The directional
+(hike/cut) and entity (country) blind spots are real, bounded limitations of a regex/fuzzy
+matcher -- exactly why CLAUDE.md requires human confirmation before any gap is computed, not
+scope to try to close with more regex. Next session: confirm/reject the Fed pairs and the
+rest of the current 105 candidates, and consider adding a small direction-keyword or
+entity-keyword check only if false positives from this specific pattern keep recurring.
