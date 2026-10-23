@@ -51,3 +51,40 @@ venues' own websites yet (M2 checklist item). Haven't re-verified the Polymarket
 resolution-inference assumption this session.
 Next: M2's remaining checklist items (hand-check 3 markets per venue, confirm resolution
 inference), then M3 (Brier, log loss, reliability table, Murphy decomposition).
+
+## 2026-10-23 (M3, M4, M5, M6 core; two real bugs found and fixed)
+Goal: finish the remaining core modules (calibration, matching, arbitrage) and verify against
+real data as each one lands.
+Done: Rafael predicted Brier-of-always-0.5 and the Murphy worked example by hand first; all
+core/calibration.py, core/matching.py and core/arbitrage.py functions were then written by
+Claude at Rafael's explicit request. All 116 tests in the project pass with zero xfails
+remaining (core/fees.py and core/probability.py were finished in the prior session). Verified
+`pmcal calibrate` end to end against real backfilled data (kalshi n=25 brier=0.18 CI=[0.096,
+0.273]; polymarket n=10 brier=0.218).
+Learned / found bugs:
+  1. Fuzzy-matching markets on question+rules_text let two unrelated markets (a Fed decision,
+     a Lakers/Celtics game) score 0.68 similar purely from shared rules-text boilerplate
+     ("...the market resolves to Yes if..."). Fixed by scoring similarity on the question
+     text only.
+  2. Kalshi's unscoped open-markets listing was ~97% one combinatorial sports series
+     (KXMVECROSSCATEGORY), leaving almost no room for politics/economics markets in a
+     page-limited snapshot -- added KalshiClient.list_series(category) and
+     `pmcal snapshot --kalshi-category Politics` (ADR-008) to fetch by category instead.
+  3. After re-snapshotting 3,036 real Kalshi political markets, a live `pmcal match` run
+     found 6 "matches" that were all false positives: markets sharing the generic "Will X by
+     December 31, 2026?" template and the same deadline scored ~0.8 similar with zero real
+     subject overlap (Supreme Court confirmation vs OpenAI IPO, etc.). The existing
+     number-mismatch check didn't catch it because the shared date numbers were equal, not
+     different. Fixed with a content-word-overlap check (strip template words/months/bare
+     numbers, require some overlap in what's left); added the SCOTUS/OpenAI pair as a
+     regression test. Re-ran live: 0 false positives, but also 0 confirmable real pairs --
+     this Polymarket sample (~1,000 markets, mostly 2028 primary nominations) just doesn't
+     overlap with what's open on Kalshi politics right now. Recorded as ADR-009.
+Stuck on / open questions: M5 is code-complete (tests pass, two real false-match bugs fixed)
+but not data-complete -- 0/0 confirmed pairs, not 15/20. M6 is blocked on M5 for the same
+reason (no confirmed pairs to compute gaps on). The favourite-longshot and horizon-choice
+paragraphs (M3 ADR-005, M4 bias writeup) are still unwritten -- need bigger sample sizes
+first. GitHub repo work has all been on `master`, not `main` or per-milestone branches.
+Next: pull a wider/differently-targeted Polymarket sample (mirroring the Kalshi category
+fix) to find real cross-venue pairs, then do the actual rule-text-reading confirm/reject
+step for M5; after that M6's `pmcal gaps` can run on confirmed pairs for real.

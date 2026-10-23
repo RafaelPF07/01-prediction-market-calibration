@@ -141,3 +141,28 @@ slower for categories with many series (Politics alone has enough series that a 
 series fetch took several minutes) -- worth adding a per-series page cap or a shorter series
 list (e.g. only series with recent activity) if this is used routinely rather than for one-off
 matching research.
+
+## ADR-009: M5 matching precision so far -- 0/0 confirmed, not 15/20
+
+Date: 2026-10-23
+Status: proposed (revisit once a bigger/different Polymarket sample is pulled)
+Context: M5's done-criterion is 15+ confirmed pairs out of 20+ reviewed. After fixing the two
+false-match bugs (boilerplate rules text, shared-deadline template -- see the matching.py
+commits), a live `pmcal match --min-score 0.75` against 3,036 real Kalshi political markets
+(pulled via `--kalshi-category Politics`, ADR-008) and ~1,000 Polymarket open markets found
+0 candidates at all, not 15+ confirmed ones.
+Decision: record this honestly rather than force a result. Manually checking samples from
+both venues (section above) shows this is a real data-coverage gap, not a scoring bug: the
+Polymarket sample pulled at snapshot time happened to be dominated by "who wins the 2028
+Democratic presidential nomination" per-candidate markets, which Kalshi's political series
+in this sample didn't have a matching contract for (no Kalshi KXPRES2028-style series showed
+up in the 3,036). The matching logic itself is validated against the fixture-based Fed-pair
+test and against two real false positives found and fixed.
+Alternatives considered: lower min_score further to force matches (rejected -- confirmed in
+this session that doing so just surfaces more false positives of the same shared-template
+kind, not real pairs); confirm a deliberately loose/wrong pair just to hit the number
+(rejected outright -- defeats the entire purpose of the matching step).
+Consequences: M5's checklist is code-complete but not data-complete. Next attempt should pull
+a wider or more targeted Polymarket sample (e.g. by tag/category, mirroring the Kalshi
+category fix) covering the same current events as the 3,036 Kalshi political markets, then
+rerun `pmcal match` and do the actual rule-text reading and confirm/reject.
