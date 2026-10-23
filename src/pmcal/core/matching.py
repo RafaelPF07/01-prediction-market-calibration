@@ -14,10 +14,37 @@ Things that make two similar-looking contracts different (each should become a f
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from rapidfuzz import fuzz
+
 from pmcal.models import Market, MatchCandidate
+
+_ABBREVIATIONS = {
+    "jan": "january",
+    "feb": "february",
+    "mar": "march",
+    "apr": "april",
+    "jun": "june",
+    "jul": "july",
+    "aug": "august",
+    "sep": "september",
+    "sept": "september",
+    "oct": "october",
+    "nov": "november",
+    "dec": "december",
+    "fed": "federal reserve",
+    "bps": "basis points",
+    "cpi": "consumer price index",
+}
+
+_GT_WORDS = r"\b(above|more than|greater than|exceeds|over)\b"
+_GTE_WORDS = r"\b(at least|or higher|or more)\b"
+_LT_WORDS = r"\b(below|less than|under)\b"
+_LTE_WORDS = r"\b(at most|or lower|or less)\b"
+_EQ_WORDS = r"\b(equal to|exactly)\b"
 
 
 @dataclass(frozen=True)
@@ -38,7 +65,28 @@ def normalise_question(text: str) -> str:
     Examples to make pass: "Fed cuts rates in Dec?" and "Will the Federal Reserve cut rates
     in December?" should normalise to strings that share most tokens.
     """
-    raise NotImplementedError("Rafael: implement text normalisation.")
+    out = text.lower()
+    # split "25bps" / "60f" into separate tokens before expanding abbreviations
+    out = re.sub(r"(\d)([a-z])", r"\1 \2", out)
+    out = re.sub(r"([a-z])(\d)", r"\1 \2", out)
+    for abbrev, expansion in _ABBREVIATIONS.items():
+        out = re.sub(rf"\b{abbrev}\b", expansion, out)
+    out = re.sub(r"[^a-z0-9\s]", " ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _extract_comparator(normalised_text: str) -> str | None:
+    if re.search(_GT_WORDS, normalised_text):
+        return ">"
+    if re.search(_GTE_WORDS, normalised_text):
+        return ">="
+    if re.search(_LT_WORDS, normalised_text):
+        return "<"
+    if re.search(_LTE_WORDS, normalised_text):
+        return "<="
+    if re.search(_EQ_WORDS, normalised_text):
+        return "="
+    return None
 
 
 def extract_features(market: Market) -> MatchFeatures:
@@ -47,13 +95,38 @@ def extract_features(market: Market) -> MatchFeatures:
     Start simple with regex. Do not try to parse every English sentence: aim for the
     categories you actually match (economics prints, Fed decisions, elections, sports).
     """
-    raise NotImplementedError("Rafael: regex out numbers, dates, comparators.")
+    # Rules text tends to end in boilerplate ("...the market resolves to Yes if...") that is
+    # nearly identical across unrelated markets; fuzzy-matching on it would score two
+    # unrelated markets as similar just because they share that boilerplate. Use the question
+    # alone for the text that similarity() compares, but pull numbers/dates/comparator from
+    # question + rules combined, since the precise threshold sometimes only appears there.
+    raw = f"{market.question} {market.rules_text or ''}"
+    negated = bool(re.search(r"\bnot\b|n't\b", raw.lower()))
+    normalised = normalise_question(market.question)
+    numbers = tuple(float(n) for n in re.findall(r"\d+(?:\.\d+)?", normalise_question(raw)))
+    dates = tuple(re.findall(r"\d{4}-\d{2}-\d{2}", raw))
+    comparator = _extract_comparator(normalise_question(raw))
+    return MatchFeatures(
+        normalised_text=normalised,
+        numbers=numbers,
+        dates=dates,
+        entities=frozenset(),
+        comparator=comparator,
+        negated=negated,
+    )
 
 
 def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
     """Score in [0, 1]. Suggested: rapidfuzz.fuzz.token_set_ratio / 100 on text, then
     penalise number or date mismatches hard (a CPI 3.0 vs 3.1 bracket is a different bet)."""
-    raise NotImplementedError("Rafael: combine fuzzy text score with hard feature checks.")
+    score = fuzz.token_set_ratio(a.normalised_text, b.normalised_text) / 100
+    if a.numbers and b.numbers and set(a.numbers) != set(b.numbers):
+        score *= 0.3
+    if a.comparator and b.comparator and a.comparator != b.comparator:
+        score *= 0.5
+    if a.negated != b.negated:
+        score *= 0.5
+    return max(0.0, min(1.0, score))
 
 
 def settlement_flags(kalshi: Market, poly: Market) -> list[str]:
@@ -62,7 +135,30 @@ def settlement_flags(kalshi: Market, poly: Market) -> list[str]:
     Suggested flag names: "close_gap>24h", "different_source", "threshold_mismatch",
     "comparator_mismatch", "direction_inverted", "poly_5050_possible", "missing_rules".
     """
-    raise NotImplementedError("Rafael: compare close_ts, settlement_source, features.")
+    flags: list[str] = []
+    if (
+        kalshi.close_ts is not None
+        and poly.close_ts is not None
+        and abs(kalshi.close_ts - poly.close_ts) > 24 * 3600
+    ):
+        flags.append("close_gap>24h")
+    if (
+        kalshi.settlement_source
+        and poly.settlement_source
+        and kalshi.settlement_source != poly.settlement_source
+    ):
+        flags.append("different_source")
+
+    fk, fp = extract_features(kalshi), extract_features(poly)
+    if fk.numbers and fp.numbers and set(fk.numbers) != set(fp.numbers):
+        flags.append("threshold_mismatch")
+    if fk.comparator and fp.comparator and fk.comparator != fp.comparator:
+        flags.append("comparator_mismatch")
+    if fk.negated != fp.negated:
+        flags.append("direction_inverted")
+    if not kalshi.rules_text or not poly.rules_text:
+        flags.append("missing_rules")
+    return flags
 
 
 def candidate_matches(
@@ -79,4 +175,34 @@ def candidate_matches(
     otherwise this is O(n*m) fuzzy comparisons. Then score, filter by min_score, attach
     settlement_flags and same_direction.
     """
-    raise NotImplementedError("Rafael: block on close time, score, flag, keep top_k.")
+    poly_features = [(pmkt, extract_features(pmkt)) for pmkt in poly_markets]
+    results: list[MatchCandidate] = []
+
+    for kmkt in kalshi_markets:
+        fk = extract_features(kmkt)
+        scored: list[tuple[float, Market]] = []
+        for pmkt, fp in poly_features:
+            if (
+                kmkt.close_ts is not None
+                and pmkt.close_ts is not None
+                and abs(kmkt.close_ts - pmkt.close_ts) > max_close_gap_seconds
+            ):
+                continue
+            score = similarity(fk, fp)
+            if score < min_score:
+                continue
+            scored.append((score, pmkt))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        for score, pmkt in scored[:top_k]:
+            flags = settlement_flags(kmkt, pmkt)
+            results.append(
+                MatchCandidate(
+                    kalshi_id=kmkt.market_id,
+                    polymarket_id=pmkt.market_id,
+                    score=score,
+                    same_direction="direction_inverted" not in flags,
+                    flags=flags,
+                )
+            )
+    return results

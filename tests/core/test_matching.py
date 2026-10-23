@@ -5,15 +5,11 @@ These are a starting point. Add a test for every false match you find in real da
 
 from __future__ import annotations
 
-import pytest
-
 from conftest import load
 from pmcal.clients import kalshi as k
 from pmcal.clients import polymarket as pm
 from pmcal.core import matching as mt
 from pmcal.models import Market, Venue
-
-pytestmark = pytest.mark.xfail(reason="core: not implemented yet", strict=False)
 
 
 def _k() -> list[Market]:
