@@ -1,0 +1,6 @@
+{
+  "series": [
+    {"ticker": "KXFEDDECISION", "category": "Politics", "title": "Fed decision"},
+    {"ticker": "KXPRES2028", "category": "Politics", "title": "2028 presidential election"}
+  ]
+}

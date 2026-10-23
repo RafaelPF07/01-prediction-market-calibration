@@ -204,6 +204,18 @@ class KalshiClient:
         data: dict[str, Any] = self.http.get_json(f"/series/{series_ticker}")["series"]
         return data
 
+    def list_series(self, category: str | None = None) -> list[dict[str, Any]]:
+        """List series, optionally filtered by category (e.g. "Politics", "Economics").
+
+        Verified public (no auth header sent, 200 OK) in October 2026 but not one of the
+        endpoints CLAUDE.md section 6.1 had already checked: GET /series?category=...
+        Returns everything in one response; the `limit` param is accepted but appears to be
+        ignored (passing limit=5 still returned 2284 series), so there is no pagination here.
+        """
+        data = self.http.get_json("/series", {"category": category})
+        result: list[dict[str, Any]] = data.get("series") or []
+        return result
+
     def get_historical_cutoff(self) -> dict[str, Any]:
         data: dict[str, Any] = self.http.get_json("/historical/cutoff")
         return data

@@ -114,3 +114,30 @@ Consequences: short-lived markets now get real price history; long-running marke
 weather series) still get at most `lookback_days` of hourly-or-coarser history, same as
 before. Worth re-checking market-category mix after a larger backfill to confirm the fix
 actually improved coverage, not just moved where the gap sits.
+
+## ADR-008: fetch Kalshi open markets by series/category, not the unscoped listing
+
+Date: 2026-10-23
+Status: accepted
+Context: M5 matching needs comparable live events on both venues. The unscoped `/markets`
+listing (used by `snapshot_kalshi`) can be dominated by one huge series: a snapshot of ~2,700
+Kalshi open markets was 97% a single combinatorial sports series
+(`KXMVECROSSCATEGORY`), leaving almost no room for politics/economics markets that might
+have a genuine Polymarket twin. Paging further just pulls more of the same series. Found
+`GET /series?category=...` (public, no auth needed, verified by hand) which lists every
+series in a category in one response (the `limit` param appears to be ignored -- passing
+`limit=5` still returned 2,284 series for no category filter). This endpoint is not one of
+the ones CLAUDE.md section 6.1 had already checked.
+Decision: added `KalshiClient.list_series(category)` and an optional `series_tickers`
+parameter on `snapshot_kalshi` that fetches each series' open markets individually via the
+existing `series_ticker` filter on `/markets`, instead of one unscoped call. Wired into the
+CLI as `pmcal snapshot --kalshi-category Politics`.
+Alternatives: keep paging the unscoped listing and hope a wide enough snapshot eventually
+includes the categories we want (wasteful -- would need to page through the dominant series
+entirely first); call `/events` or search endpoints instead (not confirmed to support
+category filtering as directly).
+Consequences: one API call per series in the category instead of one call per page, which is
+slower for categories with many series (Politics alone has enough series that a 3-page-per-
+series fetch took several minutes) -- worth adding a per-series page cap or a shorter series
+list (e.g. only series with recent activity) if this is used routinely rather than for one-off
+matching research.

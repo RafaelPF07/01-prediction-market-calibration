@@ -68,6 +68,15 @@ def test_snapshot_kalshi_counts_errors_and_continues(store: Store) -> None:
     assert counts["snapshots"] == 3 and counts["books"] == 2 and counts["runs"] == 1
 
 
+def test_snapshot_kalshi_series_tickers_fetches_each_series(store: Store) -> None:
+    """series_tickers fetches each series' open markets separately, instead of one unscoped
+    /markets listing that a single huge series could dominate (see DECISIONS.md ADR-008)."""
+    st = collector.snapshot_kalshi(
+        _kalshi(), store, top_n_books=0, series_tickers=["A", "B"], clock=lambda: 1000.0
+    )
+    assert st.markets == 6  # 3 markets (2 pages) per ticker, 2 tickers
+
+
 def test_snapshot_polymarket_skips_non_binary(store: Store) -> None:
     st = collector.snapshot_polymarket(_poly(), store, top_n_books=10, clock=lambda: 1000.0)
     assert st.markets == 3

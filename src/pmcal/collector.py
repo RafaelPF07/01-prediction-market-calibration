@@ -50,13 +50,28 @@ def snapshot_kalshi(
     max_pages: int | None = 5,
     top_n_books: int = 20,
     extra_book_ids: Iterable[str] = (),
+    series_tickers: Iterable[str] | None = None,
     clock: Callable[[], float] = time.time,
 ) -> RunStats:
-    """Store top-of-book for open Kalshi markets and full books for the busiest ones."""
+    """Store top-of-book for open Kalshi markets and full books for the busiest ones.
+
+    The unscoped /markets listing can be dominated by one huge series (seen in practice:
+    a single combinatorial sports series was ~97% of all open markets), starving smaller
+    categories like politics/economics of any chance to appear in a page-limited snapshot.
+    Pass `series_tickers` (e.g. from KalshiClient.list_series(category=...)) to fetch only
+    those series' open markets instead. See DECISIONS.md ADR-008.
+    """
     stats = RunStats(Venue.KALSHI.value)
     run_id = store.start_run(stats.venue, "snapshot")
     ts = int(clock())
-    raw = list(client.iter_markets(status="open", max_pages=max_pages))
+    if series_tickers is None:
+        raw = list(client.iter_markets(status="open", max_pages=max_pages))
+    else:
+        raw = []
+        for ticker in series_tickers:
+            raw.extend(
+                client.iter_markets(status="open", series_ticker=ticker, max_pages=max_pages)
+            )
     store.upsert_markets([k.parse_market(m) for m in raw], ts)
     store.insert_snapshots([k.parse_top_of_book(m, ts) for m in raw], run_id)
     stats.markets = len(raw)

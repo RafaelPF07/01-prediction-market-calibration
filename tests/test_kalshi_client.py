@@ -115,6 +115,16 @@ def test_get_orderbook_and_series() -> None:
     assert series["fee_type"] == "quadratic"
 
 
+def test_list_series_filters_by_category() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params.get("category") == "Politics"
+        return httpx.Response(200, json=load("kalshi_series_list.json"))
+
+    client = KalshiClient(make_http(router({"/series": handler})))
+    series = client.list_series("Politics")
+    assert [s["ticker"] for s in series] == ["KXFEDDECISION", "KXPRES2028"]
+
+
 def test_candlesticks_validates_interval() -> None:
     client = KalshiClient(make_http(router({})))
     with pytest.raises(ValueError, match="period_interval"):

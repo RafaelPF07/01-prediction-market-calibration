@@ -103,18 +103,31 @@ def snapshot(
     venue: VenueOpt = typer.Option(VenueOpt.all),
     max_pages: int = typer.Option(5, help="Pages of open markets per venue."),
     top_n_books: int = typer.Option(20, help="Full order books for the N busiest markets."),
+    kalshi_category: str = typer.Option(
+        None,
+        help="Kalshi: fetch only series in this category (e.g. Politics), bypassing /markets "
+        "pagination that one huge series can dominate.",
+    ),
 ) -> None:
     """Take one snapshot of open markets (live network calls)."""
     s = _settings()
     with _store(s) as store:
         confirmed = store.get_matches("confirmed")
         if venue in (VenueOpt.kalshi, VenueOpt.all):
+            kalshi_client = _kalshi(s)
+            series_tickers = None
+            if kalshi_category:
+                series_tickers = [
+                    series["ticker"] for series in kalshi_client.list_series(kalshi_category)
+                ]
+                typer.echo(f"kalshi: {len(series_tickers)} series in category {kalshi_category!r}")
             st = collector.snapshot_kalshi(
-                _kalshi(s),
+                kalshi_client,
                 store,
                 max_pages=max_pages,
                 top_n_books=top_n_books,
                 extra_book_ids=[m.kalshi_id for m in confirmed],
+                series_tickers=series_tickers,
             )
             typer.echo(f"kalshi: {st}")
         if venue in (VenueOpt.polymarket, VenueOpt.all):
