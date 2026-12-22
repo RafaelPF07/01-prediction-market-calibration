@@ -85,3 +85,16 @@ def test_both_legs_are_priced_at_the_size_both_can_fill() -> None:
     gross, _, filled = arb.gap_for_direction(deep, thin, 100, zero_fee, zero_fee)
     assert filled == 50
     assert gross == pytest.approx(0.40 + 0.50)  # not 0.50 + 0.50, the average over 100
+
+
+def test_fractional_sizes_that_add_up_are_full_depth() -> None:
+    """Ten levels of 0.1 add to 0.9999999999999999, which is not a shortage of depth."""
+    book = YesBook(
+        bids=tuple(Level(0.50, 0.1) for _ in range(10)),
+        asks=tuple(Level(0.51, 0.1) for _ in range(10)),
+    )
+    match = MatchCandidate("K", "P", 0.9, status="confirmed")
+    out = arb.cross_venue_gaps(
+        match, book, book, ts=1, size=1.0, kalshi_fee=zero_fee, poly_fee=zero_fee
+    )
+    assert [g.flags for g in out] == [[], []]

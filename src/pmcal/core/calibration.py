@@ -83,7 +83,7 @@ def log_loss(
 
 def _bin_edges(p_arr: FloatArray, n_bins: int, strategy: str) -> FloatArray:
     if strategy == "uniform":
-        edges = np.linspace(0.0, 1.0, n_bins + 1)
+        edges = np.round(np.linspace(0.0, 1.0, n_bins + 1), 10)  # 0.3, not 0.30000000000000004
     else:
         edges = np.quantile(p_arr, np.linspace(0.0, 1.0, n_bins + 1))
     return np.unique(edges)
@@ -349,7 +349,8 @@ def quote_mid_history(history: pd.DataFrame, max_spread: float = 0.10) -> pd.Dat
 
     The rule is probability.implied_probability(method="mid"): no mid when a side is missing or
     the spread is wider than `max_spread`. An empty Kalshi book reads bid 0 / ask 1; its "mid"
-    of 0.50 would be an invented coin-flip forecast. Rows keep every other column.
+    of 0.50 would be an invented coin-flip forecast. Rows keep every other column and gain
+    `one_sided`: True when nobody was bidding (bid 0) or nobody was selling (ask 1).
     """
     keys = ["venue", "market_id", "ts"]
     bids = history[history["source"] == "kalshi_candle_bid_close"]
@@ -359,9 +360,19 @@ def quote_mid_history(history: pd.DataFrame, max_spread: float = 0.10) -> pd.Dat
         implied_probability(bid, ask, None, method="mid", max_spread=max_spread)
         for bid, ask in zip(merged["price"], merged["price_ask"], strict=True)
     ]
+    one_sided = (merged["price"] <= 0) | (merged["price_ask"] >= 1)
     merged["price"] = pd.Series(mids, index=merged.index, dtype=float)
     merged["source"] = KALSHI_MID
-    return merged.dropna(subset=["price"])[list(history.columns)].reset_index(drop=True)
+    merged["one_sided"] = one_sided
+    columns = [*history.columns, "one_sided"]
+    return merged.dropna(subset=["price"])[columns].reset_index(drop=True)
+
+
+def one_sided_at_cutoff(mids: pd.DataFrame, horizon_seconds: int) -> set[str]:
+    """Markets whose forecast (their last mid at the cutoff) comes from a one-sided quote."""
+    usable = mids[mids["ts"] <= mids["close_ts"] - horizon_seconds].sort_values("ts")
+    last = usable.drop_duplicates("market_id", keep="last")
+    return set(last.loc[last["one_sided"], "market_id"])
 
 
 def quote_in_force(history: pd.DataFrame, horizon_seconds: int) -> pd.DataFrame:

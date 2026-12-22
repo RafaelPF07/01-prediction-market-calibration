@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
-from pmcal.core.probability import walk_book
+from pmcal.core.probability import TOLERANCE, walk_book
 from pmcal.models import GapResult, Level, MatchCandidate, YesBook
 
 FeeFn = Callable[[float, float], float]  # (price, size) -> total fee in dollars
@@ -100,7 +100,7 @@ def cross_venue_gaps(
             continue
         net_edge = 1 - gross_cost - fees
         flags = list(match.flags)
-        if filled < size:
+        if filled < size - TOLERANCE:
             flags.append("insufficient_depth")
         results.append(
             GapResult(

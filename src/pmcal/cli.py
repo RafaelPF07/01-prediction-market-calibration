@@ -525,7 +525,7 @@ def gaps(
             _core_missing(exc)
             return
         store.insert_gaps(results)
-        positive = sum(g.net_edge > 0 for g in results)
+        positive = sum(g.net_edge > 1e-9 for g in results)
         typer.echo(
             f"{len(results)} directions priced, {positive} positive after fees; "
             f"{skipped} pairs skipped (old or unsynchronised books)"

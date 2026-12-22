@@ -19,6 +19,9 @@ from typing import Literal
 
 from pmcal.models import BookSide, Level, RawBook, YesBook
 
+# Prices and sizes are floats, so 0.28 - 0.18 is 0.10000000000000003. Compare with this slack.
+TOLERANCE = 1e-9
+
 
 def kalshi_yes_book(raw: RawBook) -> YesBook:
     """Convert a Kalshi RawBook (YES_BID + NO_BID levels) into a YesBook.
@@ -106,9 +109,9 @@ def implied_probability(
     def _mid() -> float | None:
         if bid is None or ask is None:
             return None
-        if ask - bid > max_spread:
+        if ask - bid > max_spread + TOLERANCE:
             return None
-        return (bid + ask) / 2
+        return round((bid + ask) / 2, 6)  # ticks are 0.0001 at the finest
 
     if method == "mid":
         value = _mid()
@@ -160,7 +163,7 @@ def walk_book(levels: Sequence[Level], size: float) -> tuple[float, float]:
     filled = 0.0
     cost = 0.0
     for lvl in levels:
-        if filled >= size:
+        if filled >= size - TOLERANCE:
             break
         take = min(lvl.size, size - filled)
         cost += take * lvl.price

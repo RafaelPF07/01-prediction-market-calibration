@@ -100,3 +100,11 @@ def test_additive_overround_never_goes_negative() -> None:
     out = pr.remove_overround([0.70, 0.40, 0.01], "additive")
     assert min(out) == 0.0
     assert sum(out) == pytest.approx(1.0)
+
+
+def test_a_spread_of_exactly_ten_cents_is_allowed_at_every_price() -> None:
+    """0.28 - 0.18 is 0.10000000000000003 in floats: the limit must not depend on that."""
+    for cents in range(91):
+        bid, ask = cents / 100, (cents + 10) / 100
+        assert pr.implied_probability(bid, ask, None, method="mid") == (cents + 5) / 100
+        assert pr.implied_probability(bid, ask + 0.0001, None, method="mid") is None

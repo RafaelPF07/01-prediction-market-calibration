@@ -236,3 +236,10 @@ def test_quote_in_force_does_not_reach_past_a_wide_quote() -> None:
     newest = cal.quote_in_force(hist, 50_000)
     assert newest["ts"].unique().tolist() == [20_000]
     assert cal.quote_mid_history(newest).empty  # 90 cents wide: no forecast, no older quote
+
+
+def test_a_price_on_a_bin_edge_goes_into_the_bin_above() -> None:
+    """linspace gives 0.30000000000000004 as an edge, which used to push 0.3 one bin down."""
+    for k in range(10):
+        table = cal.reliability_table([k / 10], [1], 10)
+        assert table["bin_lower"].iloc[0] == k / 10
