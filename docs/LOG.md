@@ -138,3 +138,14 @@ Done:
 - New check without one-sided Kalshi quotes: 0.153 at 24h and 0.099 at 168h (ADR-018). The sample
   gets harder; matched pairs do not change. Learned: compare prices with a tolerance, and ask what a
   filter lets through as well as what it stops.
+
+## 2026-12-22, review (by Claude, on branch `review-improvements`)
+Goal: a fresh look for wrong or overconfident claims.
+Done:
+- Reran the study: every existing table came out identical.
+- Added the checks of ADR-019 and led the README with the like-for-like comparison.
+- Fixed `import-review` losing the direction of inverted pairs (none exist today).
+- Checked the pairs without using the review: 634 of 634 resolved confirmed pairs agree on the outcome;
+  504 of 504 football pairs agree on the date.
+Learned: ask what the independent unit is (here, days), and do not bootstrap five events.
+Next, for Rafael: as in the previous entry, plus review ADR-019.

@@ -14,9 +14,12 @@ probability. I scored 2,797 market prices that way, on two venues and at two hor
 - **On different events the scores differ, but that mostly reflects which questions each venue
   lists.** The sign of the gap changes with the horizon, and Kalshi's score depends heavily on how
   one-sided quotes are treated.
-- **Polymarket prices run a little high.** YES happened 3.6 percentage points less often than
-  priced at 24 hours (interval 2.1 to 5.1). Its contracts under 10 cents lost 60% before fees.
-  Kalshi shows neither effect clearly.
+- **Polymarket prices ran a little high in the random sample, but six days cannot settle it.** YES
+  happened 3.6 percentage points less often than priced at 24 hours (interval 2.1 to 5.1). Treating
+  each day as one observation, the interval includes zero (-0.4 to 7.9). The matched contracts show no
+  sign of it. Kalshi shows no clear effect.
+- **Cheap Polymarket contracts lost money.** Under 10 cents, 5 of 590 paid out against 12 implied by
+  the prices: a 61% loss after fees, with an exact interval of 9% to 87%.
 - **Almost no cross-venue gap survives fees.** In one snapshot of 73 open pairs, 4 of 139 priced
   directions were positive after fees. The largest was 0.39 cents per contract, and three of the
   four carry a rule difference that can lose both legs.
@@ -115,6 +118,25 @@ Polymarket's error has a direction. YES happened less often than priced: by 3.6 
 (interval 2.1 to 5.1) and 5.7 points at 168 hours (3.2 to 8.0). On Kalshi the figures are 0.9
 points (-1.3 to 3.3) and 0.6 points (-2.1 to 3.1), so no clear effect.
 
+**How solid is that?** I added four checks after seeing the result (ADR-019).
+
+- *Days as the unit.* The sample is six random days, so something that moves a whole day counts once.
+  With one average per day, Polymarket's excess is 3.8 points (-0.4 to 7.9) at 24h and 7.0 (0.1 to
+  13.8) at 168h. At 24h one of the six days went the other way.
+- *Out of sample.* I fitted a logistic correction on five days and applied it to the sixth, in turn.
+  Polymarket's Brier score went from 0.0667 to 0.0650 at 24h (change -0.0044 to +0.0012) and from
+  0.0992 to 0.0975 at 168h (-0.0061 to +0.0030). It helped on 4 and 3 of the 6 days. That is not
+  reliable.
+- *Dead prices.* An empty book could fake a high price. But the excess is just as large where the price
+  had moved in the previous 12 hours: 3.5 points (1.7 to 5.3) on 834 markets, against 4.2 (1.8 to
+  6.6) on the 184 where it had not. So dead prices are not the main cause at 24h. A price can move in
+  a thin book, so this does not clear thin books entirely.
+- *The matched contracts.* There, YES happened 0.2 points *more* often than Polymarket's price
+  (-2.2 to +2.6). In the 133 that are not football this is forced, or nearly: the pairs cover the main
+  outcomes of each race or rate decision, and exactly one of them won. On the 458 football contracts alone it is also 0.2 (-2.8 to +3.3).
+
+![Matched contracts and overpricing](final/overview.png)
+
 Rows contain different markets, so they do not rank the venues.
 
 ### Comparing the venues
@@ -123,7 +145,8 @@ Rows contain different markets, so they do not rank the venues.
 hours (0.014 to 0.051) and 0.020 lower at 168 hours (-0.043 to 0.004). The questions differ: in
 sport at 24 hours, 42% of the sampled Kalshi markets resolved YES against 17% on Polymarket.
 
-**The same markets.** For confirmed pairs, both prices are read at the same moment:
+**The same markets.** For confirmed pairs, both prices are read for the same moment (hourly data; the two
+readings are within an hour of each other in 99.7% of pairs at 24h):
 
 | Horizon | Pairs | Events | Kalshi | Polymarket | Difference (95% interval) | Mean price gap |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
@@ -143,16 +166,25 @@ At racetracks, cheap, unlikely bets lose the most per dollar. Buying every YES c
 
 | Horizon | Venue | Contracts | Wins | Before fees | After fees (95% interval) |
 | --- | --- | ---: | ---: | ---: | --- |
-| 24h | Kalshi | 345 | 8 | +9% | +2% (-62% to +79%) |
-| 24h | Polymarket | 590 | 5 | -60% | -61% (-92% to -22%) |
-| 168h | Kalshi | 218 | 10 | +34% | +25% (-46% to +103%) |
-| 168h | Polymarket | 312 | 1 | -88% | -89% (-100% to -63%) |
+| 24h | Kalshi | 345 | 8 | +9% | +2% (-56% to +101%) |
+| 24h | Polymarket | 590 | 5 | -60% | -61% (-87% to -9%) |
+| 168h | Kalshi | 218 | 10 | +34% | +25% (-40% to +131%) |
+| 168h | Polymarket | 312 | 1 | -88% | -89% (-100% to -36%) |
+
+These intervals are exact, from the Poisson distribution of the number of wins. An earlier version
+gave bootstrap intervals, such as -92% to -22% for Polymarket at 24h. With 5 wins the bootstrap is
+too narrow, because it can only redraw the wins it has seen. If every Polymarket price had been right,
+5 or fewer wins would have a chance of 1.3%, and 1 or fewer at 168h a chance of 0.2%. Both
+calculations assume independent markets; the wins did come from different events.
 
 ![Returns by price, before and after fees](final/favourite_longshot_24h.png)
 
-Polymarket fits that pattern. Kalshi does not, but its intervals are too wide to rule it out. These
-results rest on very few wins and assume buying at the midpoint. A real buyer pays the ask, which is
-twice the midpoint when there is no bid.
+Polymarket fits that pattern. Kalshi does not, but its intervals are too wide to rule it out. The
+table assumes buying at the midpoint. A real buyer pays the ask, which is twice the midpoint when there
+is no bid. Kalshi publishes past asks, and at those prices its cheap contracts lost 36% at 24h (-72%
+to +26%) and 22% at 168h (-63% to +43%). So a positive return at the midpoint was not money anyone
+could have made. The same sum is impossible for Polymarket. (The bars in the chart are bootstrap
+intervals per bucket, so read the lowest buckets with the same caution.)
 
 Favourites above 90 cents returned between -4% and +4% after fees in all four cases. At 168h every
 favourite won (59 and 22 contracts), so those intervals cannot show the chance of a loss.
@@ -187,6 +219,10 @@ A text matcher proposed 807 pairs. After comparing the rules, 707 were confirmed
 100 rejected, a precision of 88%. This flatters the matcher: I had fixed it using errors from the
 same markets.
 
+Two checks that did not use the review itself support it. All 634 confirmed pairs that have resolved
+settled the same way on both venues, while 39 of the 97 resolved rejects did not. And in all 504
+football pairs the match date in Kalshi's ticker equals the date in Polymarket's question. Neither can
+detect a rule difference that has not mattered yet.
 At 02:36 UTC on 22 December I took both order books for the 73 open confirmed pairs and
 priced buying YES on one venue and NO on the other, 100 contracts per side.
 
@@ -203,12 +239,16 @@ One snapshot cannot say how often gaps appear or how long they last.
 
 ## Limits
 
-- **Six days.** The intervals barely capture anything that affected a whole day.
+- **Six days.** The event intervals barely capture anything that affected a whole day. The day-level
+  ones do, but from only six observations.
+- **Lifetime volume is hindsight.** "Had traded" and "volume of at least 1,000" use a market's whole
+  life, including trades after the forecast time. A longshot that comes alive attracts trades, so
+  these filters may favour surprises. The stored data has no volume as of the forecast time.
 - **An even mix of categories, not the average trade.**
 - **Kalshi's score depends on the quote filter.** Two fifths of the scored 24h markets had an empty
   side. Across filters the score ranges from 0.085 to 0.153.
 - **Polymarket's thin markets are invisible.** An empty book quoted at 0 and 50 cents looks
-  like a 25-cent forecast. This could cause part of its high prices.
+  like a 25-cent forecast. Prices that moved were just as high, so this is not the whole story.
 - **"24 hours" is not identical on both venues.** Kalshi's scheduled end can be hours after the
   event, as with daily temperatures, so some outcomes were partly known at the forecast time.
 - **Pairs were reviewed by Claude, not yet by Rafael.** A pair was confirmed if it is
@@ -221,7 +261,7 @@ One snapshot cannot say how often gaps appear or how long they last.
 
 - Rafael finding wrongly confirmed pairs.
 - New days without high Polymarket YES prices.
-- Polymarket bids and asks showing that the excess comes from empty books.
+- Polymarket bids and asks showing that the excess comes from thin books.
 - A week of snapshots with frequent, larger gaps between rule-identical pairs.
 
 ## Not advice

@@ -181,8 +181,8 @@ Contents: 1 Fees. 2 Books and prices. 3 Scores. 4 Uncertainty. 5 Choosing the fo
   half your stake at 2 cents.
 - **Worked number:** 100 contracts at 2 cents, one wins: 0.01 / 0.02 - 1 = -50%. With a 0.14-cent
   fee: -53.3%.
-- **Follow-up:** *How sure are you about the 60% loss on Polymarket?* The interval is 20% to 92%. It
-  rests on 5 wins out of 590 where the prices implied about 12.
+- **Follow-up:** *How sure are you about the 61% loss after fees on Polymarket?* The exact interval is
+  9% to 87%. It rests on 5 wins out of 590 where the prices implied about 12.
 
 ---
 
@@ -217,6 +217,38 @@ Contents: 1 Fees. 2 Books and prices. 3 Scores. 4 Uncertainty. 5 Choosing the fo
 - **Worked number:** A says 0.6 and 0.2, B says 0.5 and 0.3, outcomes 1 and 0. The differences are
   -0.09 and -0.05, average -0.07: A was better.
 - **Follow-up:** *Your result?* 0.0002 (-0.0002 to 0.0007) on 591 pairs. No meaningful difference.
+
+### `exact_wins_interval(wins)` and `chance_of_at_most(p, wins)`
+
+- **What:** the first gives the range of true averages that could have produced this few wins. The
+  second gives the chance of so few if every price were right.
+- **Why this way:** a bootstrap only redraws the wins it has, so with 5 it is too narrow. The number of
+  rare wins follows a Poisson distribution closely. The second function adds markets one at a time and
+  is exact even when prices differ.
+- **Worked number:** 5 wins could come from an average of 1.62 to 11.67. Those 590 contracts cost 12.85
+  with fees, so the return is between 1.62 / 12.85 - 1 = -87% and 11.67 / 12.85 - 1 = -9%. One hundred
+  contracts at 2 cents have no winner 13% of the time.
+- **Follow-up:** *What does it assume?* Independent markets. The 5 wins came from 5 different events.
+
+### `group_mean_interval(values, groups)`
+
+- **What:** averages each group first, then puts a t interval around the average of those averages.
+- **Why this way:** I drew six days, not a thousand markets. If news moves a whole day, its markets are
+  one piece of evidence. With six values, t (2.571) replaces the usual 1.96.
+- **Worked number:** groups a (-0.04, -0.04), b (-0.02), c (0.00): mean -0.020, interval -0.070 to
+  +0.030.
+- **Follow-up:** *What did it change?* Polymarket's overpricing at 24h went from "2.1 to 5.1 points" to
+  "-0.4 to 7.9". It may be real, but six days cannot show it.
+
+### `fit_recalibration(p, y)` and `recalibrate_out_of_sample(p, y, folds)`
+
+- **What:** fits `corrected = sigmoid(a + b * logit(p))`, then corrects each day with a curve that was
+  fitted on the other days.
+- **Why this way:** fitting and scoring on the same data always looks good. `a` moves all prices up or
+  down; `b` stretches them away from 50% or towards it.
+- **Worked number:** ten prices of 0.2 with one YES and ten of 0.7 with six give a = -0.58, b = 1.16.
+- **Follow-up:** *Did it help?* Polymarket at 24h: 0.0667 to 0.0650, better on 4 of 6 days, but the
+  interval for the change (-0.0044 to +0.0012) includes zero. So no usable correction.
 
 ---
 
@@ -420,9 +452,9 @@ understood it." Say each of those only once it is true.
 
 6. **Favourite-longshot bias, and two explanations?** Cheap bets lose more per dollar. Either people
    enjoy risk, or they overestimate small probabilities (Snowberg and Wolfers, 2010, favour the
-   second). On Polymarket, contracts under 10 cents lost 60% at 24h (20% to 92%). On Kalshi the
-   interval ran from -59% to +91%, so I cannot say. Fees changed the Polymarket figure by about one
-   point. With only high-volume markets, the 24h interval includes zero.
+   second). On Polymarket, contracts under 10 cents lost 61% after fees at 24h (exact interval 9% to
+   87%). On Kalshi it ran from -56% to +101%, so I cannot say. Those use midpoints: at the ask,
+   Kalshi's lost 36%. Fees changed the Polymarket figure by about one point.
 
 7. **A YES ask from a Kalshi book?** `1 - best NO bid`. Buying YES at 43 and selling NO at 57 are
    the same trade, so listing bids is enough.
@@ -447,7 +479,7 @@ understood it." Say each of those only once it is true.
     is unknown.
 
 12. **With more data or time?** More days first, because six is the main weakness. Then a week of
-    order books, bids and asks from Polymarket, recalibration tested on later data, and an outside
+    order books, bids and asks from Polymarket, the recalibration tested on later months, and an outside
     benchmark such as weather forecasts.
 
 13. **How is the collector reliable?** A token bucket limits it to 5 requests a second. Errors and
@@ -469,8 +501,9 @@ Two more that are likely:
     of those markets had an empty side. Leaving them out gives 0.153, because easy markets leave the
     sample.
 
-17. **What are you least sure about?** Whether Polymarket's high YES prices are real or partly come
-    from empty books, which its data does not show.
+17. **What are you least sure about?** Whether Polymarket's high YES prices are real. They show up in
+    the random sample, also where the price was moving, but not on matched contracts, and six days are
+    too few to be sure.
 
 ---
 

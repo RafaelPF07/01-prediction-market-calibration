@@ -6,10 +6,29 @@ with proper scoring rules. It is read-only: no orders, no accounts, no API keys.
 
 **Full write-up:** [reports/WRITEUP.md](reports/WRITEUP.md)
 
-## Results
+## What I found
 
-A random sample from six days in November and December 2026, scored 24 hours and 7 days before each
-market's scheduled end:
+**On the same events, the two venues are equally accurate.** For 591 contracts listed on both, read at
+the same time a day ahead, the Brier scores (mean squared error, lower is better) are 0.1600 on Kalshi
+and 0.1598 on Polymarket. The difference is 0.0002 (95% interval -0.0002 to 0.0007), because the
+prices themselves differ by only 0.4 cents on average.
+
+![Left: both venues' prices match outcomes equally well on the same contracts. Right: YES looks overpriced in the random Polymarket sample but not in matched pairs.](reports/final/overview.png)
+
+- **Polymarket's YES prices looked too high in a random sample, but this is not settled.** YES happened
+  3.6 points less often than priced (2.1 to 5.1). Counting each of the six sampled days as one
+  observation, the interval includes zero (-0.4 to 7.9). Correcting for it did not reliably improve
+  days the correction had not seen, and there is no sign of it on the matched contracts.
+- **Cheap Polymarket contracts lost money.** Under 10 cents, 5 of 590 paid out where prices implied 12:
+  a 61% loss after fees. With so few wins, the exact interval is a loss of 9% to 87%.
+- **Almost no price gap survives fees.** In one snapshot of 73 open pairs, 4 of 139 directions were
+  positive, by at most 0.39 cents per contract. Three of the four carry a rule difference that can lose
+  both legs.
+
+### All markets, not only matched ones
+
+A random sample from six days in November and December 2026. **These rows contain different markets, so
+they do not rank the venues.**
 
 | Horizon | Venue | Markets | Brier (95% interval) | Log loss | Reliability | Resolution |
 | --- | --- | ---: | --- | ---: | ---: | ---: |
@@ -18,18 +37,6 @@ market's scheduled end:
 | 168h | Kalshi | 443 | 0.076 (0.059 to 0.096) | 0.264 | 0.0057 | 0.134 |
 | 168h | Polymarket | 686 | 0.099 (0.087 to 0.113) | 0.306 | 0.0075 | 0.065 |
 
-These rows contain different markets, so they do not rank the venues. This comparison does:
-
-- **Same events, same moment:** on 591 matched contracts at 24h the Brier scores are 0.1600 (Kalshi)
-  and 0.1598 (Polymarket). Difference 0.0002 (-0.0002 to 0.0007).
-- **Favourite-longshot bias:** at 24h, Polymarket contracts under 10 cents lost 60% before fees and
-  61% after (22% to 92%; 5 wins in 590). With only high-volume markets the interval includes zero.
-  Kalshi shows no clear bias, with very wide intervals.
-- **Gaps after fees:** in one snapshot of 73 open pairs, 4 of 139 directions were positive, by at most
-  0.39 cents per contract. Three of the four carry a rule difference that can lose both legs.
-
-![Reliability diagram at 24 hours](reports/final/reliability_24h.png)
-
 ## Method in short
 
 - Forecast: the last midpoint at or before the horizon, at most 6 hours old. Kalshi quotes wider than
@@ -37,7 +44,8 @@ These rows contain different markets, so they do not rank the venues. This compa
 - The horizon counts back from the *scheduled* end, because the actual end depends on the outcome.
 - Intervals: bootstrap over events, 2,000 draws. Fees: each market's own taker fee, 100 contracts.
 - Pairs: proposed by a text matcher, then decided by comparing the rules. 707 of 807 were confirmed.
-  Claude did this review; Rafael's own check is still to come.
+  Claude did this review; Rafael's own check is still to come. All 634 confirmed pairs that have
+  resolved settled the same way on both venues; 39 of 97 rejected ones did not.
 
 ## Limits
 
@@ -47,14 +55,17 @@ These rows contain different markets, so they do not rank the venues. This compa
   evidence of worse calibration, and the matched-pair result does not change.
 - Six days, and an even mix of categories instead of the average trade.
 - Polymarket has no historical bids and asks, so prices from nearly empty books cannot be removed.
-- Longshot results rest on very few wins.
+- Longshot results rest on very few wins, and use midpoints. Paying the ask, as a buyer must, turns
+  Kalshi's +2% on cheap contracts into -36% (-72% to +26%). Polymarket publishes no past asks.
+- The day-level interval, exact interval and out-of-sample correction were added after the first
+  results were known (ADR-019).
 - The gap numbers are one snapshot. A week of collection has not been run.
 
 ## Run it (Windows PowerShell)
 
 ```powershell
 .\setup.ps1
-uv run pytest
+uv run pytest                  # no network needed
 uv run pmcal init-db
 uv run pmcal build-sample      # lists six full days and downloads prices: slow, can be resumed
 uv run pmcal fill-quotes

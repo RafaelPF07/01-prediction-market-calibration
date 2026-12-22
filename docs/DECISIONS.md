@@ -347,3 +347,28 @@ resolution; reliability stays at about the same multiple of its chance level (24
 chosen after seeing scores; and "nobody bids, someone asks 2 cents" is real information about an
 unlikely event. Consequences: matched pairs are unaffected (4 and 3 pairs drop, same differences).
 Kalshi's unmatched score should never be quoted without its filter.
+
+## ADR-019: follow-up checks on the overpricing and longshot findings
+
+Date: 2026-12-22
+Status: accepted (Claude's decision, for Rafael to review). Post-hoc: added in a review, after all
+scores were known. No headline forecast, filter or score changes.
+Context: three claims rested on intervals that were too confident. The bootstrap redraws events, but
+the sample is six days. A bootstrap over 5 wins cannot produce wins it has not seen. And returns were
+measured at midpoints nobody can buy at.
+Decision: `pmcal study` also writes `bias.csv`, `longshots_exact.csv`, `recalibration.csv` and
+`overview.png`:
+- YES rate minus price with one average per sampled day and a t interval (5 degrees of freedom), and
+  separately for Polymarket prices that did or did not move in the 12 hours before the forecast, and
+  for matched pairs. "Moved at all in the stored window" was chosen because it has no threshold to tune
+  and uses nothing after the forecast.
+- An exact Poisson (Garwood) interval for longshot returns. The write-up now quotes this one.
+- Kalshi longshots bought at the ask of the scored quote, with the fee at that price.
+- A two-parameter logistic correction fitted on five days and scored on the sixth.
+Alternatives: bootstrapping six days (too narrow with so few); isotonic regression (too flexible for
+this little data); splitting by lifetime volume (includes trades after the forecast).
+Consequences: Polymarket's longshot loss after fees keeps its point estimate, 61%, but its interval goes
+from 22%-92% to 9%-87%. Its overpricing at 24h is no longer called established: 3.8 points by day, -0.4
+to 7.9. A new week of days would test it properly.
+Also fixed: `import-review` stored inverted pairs as same-direction. No reviewed pair is inverted, so no
+result changed.
