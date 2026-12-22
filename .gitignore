@@ -32,6 +32,8 @@ data/private/*
 # Generated reports (commit finished figures into reports/final/ on purpose)
 reports/index.html
 reports/figures/
+# Per-market prices: rebuild with `pmcal study`, do not redistribute
+reports/final/paired_*h.csv
 !reports/.gitkeep
 
 # Notebooks

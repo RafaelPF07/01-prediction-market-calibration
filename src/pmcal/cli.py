@@ -6,6 +6,7 @@ to write next, instead of crashing with a traceback.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import date
@@ -20,7 +21,7 @@ from pmcal.clients.http import JsonHttpClient
 from pmcal.clients.kalshi import KalshiClient
 from pmcal.clients.polymarket import PolymarketClient
 from pmcal.config import Settings
-from pmcal.models import Venue
+from pmcal.models import MatchCandidate, Venue
 from pmcal.report import build_report
 from pmcal.store import Store
 
@@ -460,6 +461,22 @@ def export_review(out: Path = typer.Option(Path("reports/final/match_review.csv"
         )
     df.to_csv(out, index=False, encoding="utf-8")
     typer.echo(f"{len(df)} reviewed pairs written to {out}")
+
+
+@app.command("import-review")
+def import_review(path: Path = typer.Option(Path("reports/final/match_review.csv"))) -> None:
+    """Load reviewed decisions into a fresh database (the CSV that `export-review` writes)."""
+    import pandas as pd
+
+    df = pd.read_csv(path, keep_default_na=False, dtype={"polymarket_id": str})
+    with _store(_settings()) as store:
+        store.upsert_matches(
+            MatchCandidate(r.kalshi_id, r.polymarket_id, r.score, flags=json.loads(r.flags))
+            for r in df.itertuples()
+        )
+        for r in df.itertuples():
+            store.set_match_status(r.kalshi_id, r.polymarket_id, r.status, r.notes)
+    typer.echo(f"{len(df)} decisions loaded")
 
 
 @app.command()

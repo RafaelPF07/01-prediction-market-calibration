@@ -1,4 +1,6 @@
-"""From raw prices and order books to an implied probability (CORE: Rafael writes these).
+"""From raw prices and order books to an implied probability (CORE).
+
+Written by Claude at Rafael's request, see ADR-014.
 
 Vocabulary (see CLAUDE.md "Domain primer"):
 - A YES contract pays $1 if the event happens. Its price is a (risk-neutral-ish) probability.

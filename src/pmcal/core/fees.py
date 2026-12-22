@@ -1,4 +1,4 @@
-"""Venue fee formulas (CORE: Rafael writes these).
+"""Venue fee formulas (CORE; Rafael wrote the taker case of kalshi_fee, Claude the rest).
 
 Sources (checked October 2026, re-check before trusting numbers):
 - Kalshi fee schedule PDF, "last updated and effective July 7, 2026":

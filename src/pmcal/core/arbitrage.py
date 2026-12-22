@@ -1,4 +1,4 @@
-"""Cross-venue price gaps after fees (CORE: Rafael writes these).
+"""Cross-venue price gaps after fees (CORE; written by Claude at Rafael's request, see ADR-014).
 
 The trade being measured (never executed; this project is read-only):
     Buy 1 YES on venue A at ask_A and 1 NO on venue B at (1 - bid_B).
