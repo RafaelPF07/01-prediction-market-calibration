@@ -107,3 +107,24 @@ nearly the same score. All recorded in ADR-009.
 Next: read the KXFEDDECISION rule text pairs and the rest of the 105 stored candidates by
 hand, confirm/reject via `pmcal confirm-match` (picking the correct direction per bracket),
 then M6's `pmcal gaps` can finally run on real confirmed pairs.
+
+## 2026-12-22 (study run, pairs reviewed, write-up; all by Claude)
+Goal: finish M2 to M7. Rafael chose "Write it all, plus study notes", so Claude wrote and changed core
+code in this session (ADR-014).
+Done:
+- Fixed the matcher's hike/cut and missing-names gaps (ADR-009) and a crash on empty order books.
+- Drew a random sample from six days and scored 1,666 markets at 24h and 1,129 at 168h.
+- Reviewed 807 proposed pairs: 707 confirmed, 100 rejected. Compared both venues on 591 of them.
+- Took one snapshot of 73 open pairs: 4 of 139 directions positive after fees, at most 0.39 cents.
+- Wrote reports/WRITEUP.md, README.md and docs/STUDY_NOTES.md.
+Learned:
+- Polymarket's price history ends with the final resolved price whatever end time is requested. It
+  would have been look-ahead (ADR-011).
+- October's claim that Polymarket keeps no old history was wrong: 3-hour buckets are kept (ADR-006).
+- 300 of October's 350 Kalshi markets were parlays from one afternoon, so those scores mean little.
+- Football rule texts changed during the period: recent Polymarket ones match Kalshi's more closely.
+Open questions: do Polymarket's high YES prices come partly from empty books? Is the "standing quote"
+rule better than the headline one (ADR-015)?
+Next, for Rafael: check match_review.csv, compare three markets per venue with the websites, start the
+week of gap collection (PLAN.md, M6), and work through the study-note exercises. Not done: a week of
+gap data, the gap chart and the v1.0 tag.

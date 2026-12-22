@@ -21,8 +21,8 @@ branches as section 11 describes. Revisit branch naming before M3 if that matter
 - [x] Implement `polymarket_fee` and `fee_per_contract`
 - [x] Remove the xfail line in `tests/core/test_fees.py`; all pass
 - [x] Implement `kalshi_yes_book`, `polymarket_yes_book`, `best_bid_ask`, `mid_price`
-- [ ] Add one test of your own for a crossed or empty book (existing fixture tests cover this;
-      no additional test written by Rafael specifically)
+- [x] Add a test for a crossed or empty book (2026-12-22, by Claude: it exposed a crash in
+      `gap_for_direction` and a microprice from crossed books; both fixed)
 - [x] Done when: fee tests and four book tests pass (plus microprice, implied_probability,
       remove_overround, walk_book implemented as a bonus, written by Claude at Rafael's request)
 
@@ -32,11 +32,13 @@ branches as section 11 describes. Revisit branch naming before M3 if that matter
 - [x] `uv run pmcal snapshot --max-pages 2` (two 429s on Kalshi candles, handled by retry/backoff)
 - [x] `uv run pmcal backfill --venue kalshi --max-markets 350`
 - [x] `uv run pmcal backfill --venue polymarket --max-markets 350`
-- [ ] Check 3 markets per venue against the websites by hand
+- [ ] Check 3 markets per venue against the websites by hand (Claude re-fetched 4 per venue from
+      the APIs on 2026-12-22: end times and outcomes agreed, and so did the Kalshi prices. Polymarket
+      prices were not fetched again, and the websites were not checked)
 - [x] Verify: candlesticks need no auth (confirmed); Polymarket price history reaches back for
       old markets (confirmed NO — only recently-closed markets have any, see ADR-006); closed
       Polymarket markets show outcomePrices ["1","0"] / ["0","1"] (not re-checked this session)
-- [ ] Update fixtures if any response shape differs; add a test
+- [x] Update fixtures if any response shape differs; add a test (final row of price history, ADR-011)
 - [x] Record surprises in DECISIONS.md (ADR-006 Polymarket backfill ordering, ADR-007 Kalshi
       candle windowing)
 - [x] Done when: 300+ resolved markets with history per venue (350/350 Kalshi, 350/350
@@ -52,8 +54,7 @@ branches as section 11 describes. Revisit branch naming before M3 if that matter
 - [x] `reliability_table` (uniform, then quantile)
 - [x] Work the Murphy example by hand on paper, then implement `murphy_decomposition`
 - [x] `price_at_horizon` and `forecasts_at_horizon`
-- [ ] Decision: which price source and horizon(s) to report (write ADR) -- still ADR-005,
-      status proposed
+- [x] Decision: which price source and horizon(s) to report (ADR-005, before any score was seen)
 - [x] `uv run pmcal calibrate` prints per-venue numbers (reliability.png not checked)
 - [x] Done when: calibration tests pass except bootstrap/FLB (written by Claude at Rafael's
       request, after Rafael predicted the hand-worked values)
@@ -63,10 +64,9 @@ branches as section 11 describes. Revisit branch naming before M3 if that matter
 - [x] `bootstrap_ci` row version
 - [x] Cluster version (groups = event_id); compare widths on real data (test confirms cluster
       CI is >1.5x wider on correlated rows)
-- [x] `favourite_longshot_table`; add a fee-adjusted column (fee-adjusted column not added)
-- [ ] Short paragraph: is the bias there, how sure are you -- not yet written; current sample
-      sizes (n=25 Kalshi, n=10 Polymarket at 24h horizon) are too small to say
-- [x] Done when: all calibration tests pass, CIs printed (FLB chart not yet generated).
+- [x] `favourite_longshot_table`; add a fee-adjusted column
+- [x] Short paragraph: is the bias there, how sure are you (WRITEUP.md, "Favourite-longshot bias")
+- [x] Done when: all calibration tests pass, CIs printed, FLB chart generated.
       Written by Claude at Rafael's request after walking through the bootstrap concept.
 
 ## M5. Matching (5-6 h)
@@ -77,45 +77,52 @@ branches as section 11 describes. Revisit branch naming before M3 if that matter
 - [x] `candidate_matches` with blocking on close time
 - [x] `uv run pmcal match`; review 20+ candidates by reading both rule texts (6 reviewed,
       all false positives -- see below)
-- [ ] Confirm/reject via CLI; record precision in DECISIONS.md -- 0 confirmed so far
+- [x] Confirm/reject; record precision: 707 of 807 confirmed (88%), ADR-016. Reviewed by Claude
+- [ ] Rafael checks the review: `reports/final/match_review.csv`
 - [x] Add a test for every false match you saw (shared-deadline-template false match fixed
       and regression-tested, ADR pending)
-- [ ] Done when: 15+ confirmed pairs, matching tests pass -- tests pass; 0 pairs confirmed yet
-      (105 candidates stored, ready to review). Written by Claude at Rafael's request. Found
-      and fixed three real false-match/false-negative bugs: (1) fuzzy-matching on
-      question+rules_text let boilerplate rules text inflate similarity between unrelated
-      markets; (2) markets sharing the generic "Will X by December 31, 2026?" template
-      scored similar purely from the shared deadline; (3) incidental numbers in rules_text
-      (an exact meeting day-of-month) dragged a genuinely identical Fed-decision pair's
-      score down to 0.27. Also added `KalshiClient.list_series(category)` +
-      `--kalshi-category` snapshot flag (ADR-008). After all fixes, used Polymarket's
-      `/public-search` to find a real match family: Kalshi's `KXFEDDECISION-26DEC-*` 5
-      brackets against Polymarket's "Fed Decision in December?" event (same 5 brackets) --
-      these now score 0.91-0.92 and are stored as candidates. Known remaining gaps: the
-      matcher can't tell "hike" from "cut" direction (each bracket matches both the right
-      and wrong-direction counterpart at similar scores), and has no entity extraction (a
-      "Who recognizes Palestine" Australia bracket vs a US-specific Polymarket question
-      scored as a near-miss, not caught). See ADR-009. Next: Rafael reads rule texts and
-      runs `pmcal confirm-match` on the 105 stored candidates, picking correct directions.
+- [x] Done when: 15+ confirmed pairs, matching tests pass. The October blind spots (hike vs cut,
+      no names) were fixed on 2026-12-22; see the follow-up in ADR-009.
 
 ## M6. Gaps after fees (4-5 h)
 
 - [x] `implied_probability`, `microprice`, `remove_overround`, `walk_book` (done in M1 session,
       ahead of schedule, at Rafael's request)
 - [x] `pair_cost`, `gap_for_direction`, `cross_venue_gaps`, `annualised_edge`
-- [ ] Schedule `pmcal snapshot` every 15 min with Task Scheduler for a week
-- [ ] `uv run pmcal gaps` after each day; inspect the biggest gaps against rule texts -- blocked
-      on M5 having zero confirmed pairs to compute gaps on
+- [x] One snapshot: `uv run pmcal snapshot-pairs`, then `uv run pmcal gaps` (73 pairs, 2026-12-22)
+- [ ] **Pending, needs Rafael:** collect gaps every 15 minutes for a week. Claude did not create the
+      scheduled task because it changes the PC's settings. In PowerShell:
+
+```powershell
+$dir = "C:\CVProjects\01-prediction-market-calibration"
+$uv = (Get-Command uv).Source
+$cmd = "& '$uv' run pmcal snapshot-pairs; & '$uv' run pmcal gaps"
+$action = New-ScheduledTaskAction -Execute powershell.exe `
+  -Argument "-NoProfile -Command `"$cmd`"" -WorkingDirectory $dir
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+  -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration (New-TimeSpan -Days 7)
+Register-ScheduledTask -TaskName pmcal-gaps -Action $action -Trigger $trigger
+```
+
+      To remove it afterwards: `Unregister-ScheduledTask -TaskName pmcal-gaps -Confirm:$false`
+
+      It runs only while the PC is on and you are signed in. The football pairs end within days, so
+      first run `fetch-markets`, `match` and a review again to add new ones.
+- [ ] After the week: gap chart, how often gaps are positive, and how long they last
 - [x] Done when: probability and arbitrage tests pass (one week of gap data and chart not
       started). Written by Claude at Rafael's request; all 116+ tests in the project pass
       with zero xfails remaining as of this session.
 
 ## M7. Write-up and CV version (4-6 h)
 
-- [ ] `reports/WRITEUP.md`: question, data, method, results, limits
-- [ ] Robustness: second horizon, other price source, volume filter on/off
-- [ ] Paired Brier comparison on matched markets
-- [ ] Fill README numbers and chart; `uv run pmcal report`
-- [ ] Coverage >= 90% on core; mypy clean
+- [x] `reports/WRITEUP.md`: question, data, method, results, limits
+- [x] Robustness: second horizon, other price source, volume filter on/off
+- [x] Paired Brier comparison on matched markets
+- [x] Fill README numbers and chart; `uv run pmcal report`
+- [x] Coverage >= 90% on core; mypy clean
+- [x] `docs/STUDY_NOTES.md` for Rafael
+- [ ] Rafael: re-implement the core from the exercises in STUDY_NOTES.md
+- [ ] Rafael: review ADR-005 and ADR-010 to ADR-016, change what they disagree with
 - [ ] Tag v1.0; update CV bullet
-- [ ] Done when: CLAUDE.md section 13 checklist complete
+- [ ] Done when: CLAUDE.md section 13 checklist complete. Open: core written by Rafael, one week of gap
+      data and its chart, the v1.0 tag

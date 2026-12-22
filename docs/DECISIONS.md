@@ -200,6 +200,12 @@ scope to try to close with more regex. Next session: confirm/reject the Fed pair
 rest of the current 105 candidates, and consider adding a small direction-keyword or
 entity-keyword check only if false positives from this specific pattern keep recurring.
 
+Follow-up, 2026-12-22: both blind spots are fixed, test-first. The matcher now reads direction, names
+(countries, states, parties, offices, capitalised words), dates and percentages. A live run then
+showed more false matches, each now a regression test: Manchester City with United, football teams
+with Senate races of the same state, Senate with governor, "win" with "win by 35%". It also showed
+true pairs being missed because Kalshi labels a party market with the candidate's name.
+
 ## ADR-010: score a random sample, not the newest settled markets
 
 Date: 2026-12-22
@@ -280,3 +286,33 @@ Claude wrote the rest of the core in October and December 2026. README and LOG s
 Consequences: the definition-of-done line "implemented by Rafael" is not met and stays unticked.
 `docs/STUDY_NOTES.md` explains each function and lists exercises to re-implement them from memory
 against the existing tests. Until that is done, do not claim to have written the core.
+
+## ADR-015: robustness checks added after the first results
+
+Date: 2026-12-22
+Status: accepted (Claude's decision, for Rafael to review)
+Context: the first run dropped 377 of 1,025 Kalshi markets at 24h. Two reasons: spreads above 10
+cents, and Kalshi writing no candle in hours without a change, which our 6-hour limit reads as stale.
+Decision: keep the headline method as fixed in ADR-005. Add two checks to `pmcal study`: "standing
+quote" (the last quote however old, looked up to 30 days back by `pmcal fill-quotes`) and "any
+spread". They are labelled as added after seeing results.
+Alternatives: switching the headline to standing quotes, which is arguably the better rule. Rejected
+because the change would have been made after seeing scores.
+Consequences: Kalshi's 24h Brier score is 0.097 (headline), 0.085 (standing quote) or 0.120 (any
+spread). It depends on the filter, which the write-up says.
+
+## ADR-016: when a pair counts as the same bet, and the matcher's precision
+
+Date: 2026-12-22
+Status: accepted, but every decision was made by Claude and awaits Rafael's check
+Context: strictly identical rules are rare. Cancellations, ties and odd-sized rate moves are almost
+always worded differently.
+Decision: confirm a pair if it is the same bet in every ordinary outcome, and write the unusual cases
+in its note. Reject if an ordinary outcome could split it: Kalshi pays when a judge has left office,
+Polymarket when it is announced. Reject when unclear. Outcomes were not used to decide.
+How it was done: rule texts were read for each family. For football, each kind of rule text was read,
+the wording on 90 minutes was checked by program in every market, and club names were read as a list.
+Result: 707 confirmed of 807 (88%). Resolved markets: 634 of 731. Open markets: 73 of 76.
+Consequences: the precision is optimistic. The matcher was fixed on the same resolved markets, the
+families were chosen because both venues list them, and football dominates (504 of 707). Recall was
+not measured.

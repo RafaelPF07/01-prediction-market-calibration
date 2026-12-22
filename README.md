@@ -1,55 +1,89 @@
 # Prediction-market calibration
 
-How accurate are prediction-market prices as probabilities? This project collects public,
-read-only data from Kalshi and Polymarket, scores resolved markets with proper scoring rules,
-and measures how often the same event trades at different prices on the two venues after fees.
+How accurate are prediction-market prices as probabilities, and does the same event trade at
+different prices on two venues after fees? This project scores public Kalshi and Polymarket data
+with proper scoring rules. It is read-only: no orders, no accounts, no API keys.
 
-**Status:** in progress. Numbers below are placeholders until the study runs.
+**Full write-up:** [reports/WRITEUP.md](reports/WRITEUP.md)
 
 ## Results
 
-| Venue | Resolved markets | Brier (95% CI) | Log loss | Reliability | Resolution |
-| --- | --- | --- | --- | --- | --- |
-| Kalshi | `[N]` | `[0.xxx] ([lo], [hi])` | `[x.xx]` | `[x.xxxx]` | `[x.xxxx]` |
-| Polymarket | `[N]` | `[0.xxx] ([lo], [hi])` | `[x.xx]` | `[x.xxxx]` | `[x.xxxx]` |
+A random sample from six days in November and December 2026, scored 24 hours and 7 days before each
+market's scheduled end:
 
-- Favourite-longshot bias: contracts priced under `[x]` cents returned `[-y]%` per dollar.
-- Cross-venue gaps: `[k]` confirmed equivalent pairs; `[m]%` of snapshots showed a positive
-  edge after fees, median `[z]` cents, mostly on pairs with settlement-rule differences.
+| Horizon | Venue | Markets | Brier (95% interval) | Log loss | Reliability | Resolution |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| 24h | Kalshi | 648 | 0.097 (0.080 to 0.114) | 0.307 | 0.0057 | 0.101 |
+| 24h | Polymarket | 1,018 | 0.067 (0.057 to 0.077) | 0.217 | 0.0048 | 0.075 |
+| 168h | Kalshi | 443 | 0.077 (0.059 to 0.096) | 0.264 | 0.0057 | 0.134 |
+| 168h | Polymarket | 686 | 0.099 (0.087 to 0.113) | 0.306 | 0.0071 | 0.063 |
 
-Charts: `reports/figures/reliability.png`, `reports/figures/favourite_longshot.png`.
-Dashboard: `reports/index.html`.
+These rows contain different markets, so they do not rank the venues. This comparison does:
 
-## What it does
+- **Same events, same moment:** on 591 matched contracts at 24h the Brier scores are 0.1600 (Kalshi)
+  and 0.1598 (Polymarket). Difference 0.0002 (-0.0002 to 0.0007).
+- **Favourite-longshot bias:** at 24h, Polymarket contracts under 10 cents lost 60% before fees and
+  61% after (22% to 92%; 5 wins in 590). With only high-volume markets the interval includes zero.
+  Kalshi shows no clear bias, with very wide intervals.
+- **Gaps after fees:** in one snapshot of 73 open pairs, 4 of 139 directions were positive, by at most
+  0.39 cents per contract. Three of the four carry a rule difference that can lose both legs.
 
-1. Collects market listings, top-of-book quotes and order books on a schedule (SQLite).
-2. Backfills resolved markets with outcomes and hourly price history.
-3. Scores each venue at a fixed horizon before close (Brier, log loss, Murphy decomposition,
-   reliability curves, bootstrap confidence intervals clustered by event).
-4. Matches equivalent contracts across venues, flags rule differences, and logs gaps net of
-   each venue's published fees and order-book depth.
+![Reliability diagram at 24 hours](reports/final/reliability_24h.png)
 
-## Method notes
+## Method in short
 
-- Forecast = mid price (falls back to last trade) at a fixed horizon before close, with no
-  look-ahead and a staleness limit.
-- Fees follow the Kalshi fee schedule (July 2026) and Polymarket's per-market `feeSchedule`.
-- Matches are confirmed by hand after reading both rule texts.
+- Forecast: the last midpoint at or before the horizon, at most 6 hours old. Kalshi quotes wider than
+  10 cents are excluded. Polymarket publishes one undocumented price, probably a midpoint.
+- The horizon counts back from the *scheduled* end, because the actual end depends on the outcome.
+- Intervals: bootstrap over events, 2,000 draws. Fees: each market's own taker fee, 100 contracts.
+- Pairs: proposed by a text matcher, then decided by comparing the rules. 707 of 807 were confirmed.
+  Claude did this review; Rafael's own check is still to come.
+
+## Limits
+
+- Six days, and an even mix of categories instead of the average trade.
+- Polymarket has no historical bids and asks, so prices from nearly empty books cannot be removed.
+- Longshot results rest on very few wins.
+- The gap numbers are one snapshot. A week of collection has not been run.
 
 ## Run it (Windows PowerShell)
 
 ```powershell
 .\setup.ps1
+uv run pytest
 uv run pmcal init-db
-uv run pmcal backfill --max-markets 300
-uv run pmcal calibrate --horizon-hours 24
-uv run pmcal report
+uv run pmcal build-sample      # lists six full days and downloads prices: slow, can be resumed
+uv run pmcal fill-quotes
+uv run pmcal study             # tables and charts in reports/final/
+uv run pmcal report            # reports/index.html
 ```
 
-## Scope and limits
+For the matched pairs, before `study`:
 
-Read-only research. No orders, no accounts, no API keys. Polymarket lists the UK as
-close-only and Kalshi restricts UK residents, so nothing here is a trading recommendation.
+```powershell
+uv run pmcal fetch-markets --settled --start 2026-11-01 --end 2026-12-21 `
+  --kalshi-series "SENATE??,GOVPARTY??,KXFEDDECISION,KXEPLGAME,KXUCLGAME,KXLALIGAGAME,KXBUNDESLIGAGAME,KXLIGUE1GAME" `
+  --poly-tags "midterms,fed,epl,ucl,la-liga,bundesliga,ligue-1" `
+  --question "win on \d{4}|win the .*(senate|governor)|interest rates"
+uv run pmcal match --settled   # proposes pairs
+uv run pmcal import-review     # loads the reviewed decisions from reports/final/match_review.csv
+uv run pmcal backfill-pairs
+```
+
+For gaps today: `uv run pmcal snapshot-pairs`, then `uv run pmcal gaps`. To collect a week of them, see
+[docs/PLAN.md](docs/PLAN.md), M6. Venues can change or remove old data, so a rebuild may differ slightly.
+
+## Who wrote it
+
+This is Rafael's project. They wrote the Kalshi taker-fee formula. Claude wrote the rest of the code
+and the write-up at Rafael's request. [docs/STUDY_NOTES.md](docs/STUDY_NOTES.md) explains every core
+function, with exercises. Method decisions are in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Not advice
+
+These are past measurements, not trading recommendations. Prediction markets carry gambling-related
+risks, and in the UK the Gambling Commission treats event betting as licensed gambling. Polymarket is
+close-only in the UK and Kalshi restricts UK residents.
 
 ## Stack
 
