@@ -364,6 +364,20 @@ def quote_mid_history(history: pd.DataFrame, max_spread: float = 0.10) -> pd.Dat
     return merged.dropna(subset=["price"])[list(history.columns)].reset_index(drop=True)
 
 
+def quote_in_force(history: pd.DataFrame, horizon_seconds: int) -> pd.DataFrame:
+    """Keep only each market's last bid and ask row at or before the cutoff.
+
+    Kalshi writes a candle only for hours in which something changed, so the newest candle is
+    the quote still standing, however old it is. Use this before quote_mid_history (with no
+    staleness limit) so that a wide newest quote excludes the market instead of an older,
+    tighter one being used in its place.
+    """
+    quotes = history[history["source"].isin(["kalshi_candle_bid_close", "kalshi_candle_ask_close"])]
+    quotes = quotes[quotes["ts"] <= quotes["close_ts"] - horizon_seconds]
+    newest = quotes.groupby(["venue", "market_id"])["ts"].transform("max")
+    return quotes[quotes["ts"] == newest]
+
+
 def _forecast_or_reason(
     group: pd.DataFrame, horizon_seconds: int, max_staleness_seconds: int | None
 ) -> float | str:
@@ -423,6 +437,7 @@ def exclusion_counts(
     source: str,
     *,
     max_staleness_seconds: int | None = _DEFAULT_STALENESS,
+    max_spread: float = 0.10,
 ) -> dict[str, int]:
     """How many markets were scored and why the others were not. Sums to the market count.
 
@@ -430,7 +445,7 @@ def exclusion_counts(
     usable price at all are still counted.
     """
     counts = {"scored": 0, "resolved_before_cutoff": 0, "no_price": 0, "stale_price": 0}
-    usable = quote_mid_history(history) if source == KALSHI_MID else history
+    usable = quote_mid_history(history, max_spread) if source == KALSHI_MID else history
     usable = usable[usable["source"] == source]
     by_market = dict(iter(usable.groupby(["venue", "market_id"])))
     for key, raw in history.groupby(["venue", "market_id"]):

@@ -233,3 +233,21 @@ def test_study_history_keeps_markets_without_prices(store: Store) -> None:
     hist = store.study_history("24h")
     assert set(hist["market_id"]) == {"A", "B"}
     assert hist.set_index("market_id")["price"].isna().to_dict() == {"A": False, "B": True}
+
+
+def test_standing_quote_keeps_only_the_newest_before_the_cutoff(store: Store) -> None:
+    ref = 1000 * H
+
+    def candles(request: httpx.Request) -> httpx.Response:
+        def c(ts: int, price: str) -> dict[str, object]:
+            side = {"close_dollars": price}
+            return {"end_period_ts": ts, "yes_bid": side, "yes_ask": side, "price": side}
+
+        times = [(ref - 60 * H, "0.1000"), (ref - 50 * H, "0.2000"), (ref - 20 * H, "0.9000")]
+        rows = [c(t, p) for t, p in times]
+        return httpx.Response(200, json={"markets": [{"market_ticker": "A", "candlesticks": rows}]})
+
+    client = KalshiClient(make_http(router({"/markets/candlesticks": candles})))
+    assert sm.fetch_standing_quotes(client, store, {"A": ref}, 24, lookback_days=10) == 2
+    prices = store.frame("SELECT DISTINCT price FROM price_history")["price"].tolist()
+    assert prices == [0.2]

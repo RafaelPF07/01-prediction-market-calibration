@@ -346,6 +346,40 @@ def fetch_kalshi_windows(client: KalshiClient, store: Store, refs: dict[str, int
     return n
 
 
+def fetch_standing_quotes(
+    client: KalshiClient, store: Store, refs: dict[str, int], horizon_h: int, *, lookback_days: int
+) -> int:
+    """The last bid/ask candle before the cutoff, looking back up to `lookback_days`.
+
+    Kalshi omits hours without a change, so a quiet market can have no candle in the stored
+    12-hour window although its quote still stands.
+    """
+    n = 0
+    batch_size = 9_500 // (lookback_days * 24 + 24)
+    items = sorted(refs.items(), key=lambda kv: (kv[1], kv[0]))
+    while items:
+        first_ref = items[0][1]
+        batch = [kv for kv in items[:batch_size] if kv[1] - first_ref <= DAY]
+        items = items[len(batch) :]
+        last_ref = batch[-1][1]
+        lo = first_ref - horizon_h * HOUR - lookback_days * DAY
+        points = client.get_candlesticks_batch(
+            [m for m, _ in batch], lo, last_ref - horizon_h * HOUR, 60
+        )
+        newest: dict[tuple[str, str], PricePoint] = {}
+        for p in points:
+            if (
+                p.source == "kalshi_candle_trade_close"
+                or p.ts > refs[p.market_id] - horizon_h * HOUR
+            ):
+                continue
+            key = (p.market_id, p.source)
+            if key not in newest or p.ts > newest[key].ts:
+                newest[key] = p
+        n += store.upsert_price_history(newest.values())
+    return n
+
+
 def fetch_poly_windows(
     client: PolymarketClient, store: Store, refs: dict[str, int], tokens: dict[str, str]
 ) -> tuple[int, int]:

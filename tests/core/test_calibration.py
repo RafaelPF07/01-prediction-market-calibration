@@ -229,3 +229,10 @@ def test_bin_intervals_line_up_with_reliability_table() -> None:
     assert ci["mean_forecast"].tolist() == pytest.approx(t["mean_forecast"].tolist())
     assert (ci["lo"] <= t["observed_freq"] + 1e-9).all()
     assert (ci["hi"] >= t["observed_freq"] - 1e-9).all()
+
+
+def test_quote_in_force_does_not_reach_past_a_wide_quote() -> None:
+    hist = _quotes([(10_000, 0.40, 0.44), (20_000, 0.0, 0.90), (60_000, 0.50, 0.52)])
+    newest = cal.quote_in_force(hist, 50_000)
+    assert newest["ts"].unique().tolist() == [20_000]
+    assert cal.quote_mid_history(newest).empty  # 90 cents wide: no forecast, no older quote

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from pmcal.core import arbitrage as arb
@@ -58,3 +60,28 @@ def test_annualised_edge() -> None:
     assert arb.annualised_edge(0.01, 0.99, 365 * 24 * 3600) == pytest.approx(0.01 / 0.99)
     with pytest.raises(ValueError):
         arb.annualised_edge(0.01, 0.99, 0)
+
+
+EMPTY = YesBook(bids=(), asks=())
+BOOK = YesBook(bids=(Level(0.42, 100),), asks=(Level(0.43, 100),))
+
+
+def test_empty_books_give_no_gap() -> None:
+    """An empty side used to raise ZeroDivisionError (or a fee ValueError on NaN)."""
+    gross, fee, filled = arb.gap_for_direction(EMPTY, BOOK, 10, flat_cent, flat_cent)
+    assert math.isnan(gross) and math.isnan(fee) and filled == 0
+    match = MatchCandidate("K", "P", 0.9, status="confirmed")
+    bids_only = YesBook(bids=BOOK.bids, asks=())
+    fees = {"kalshi_fee": flat_cent, "poly_fee": flat_cent}
+    assert arb.cross_venue_gaps(match, EMPTY, BOOK, ts=1, size=10, **fees) == []
+    # Kalshi has bids but no asks: only the direction that sells into those bids exists
+    out = arb.cross_venue_gaps(match, bids_only, BOOK, ts=1, size=10, **fees)
+    assert [g.direction for g in out] == ["buy_yes_poly_buy_no_kalshi"]
+
+
+def test_both_legs_are_priced_at_the_size_both_can_fill() -> None:
+    deep = YesBook(bids=(), asks=(Level(0.40, 50), Level(0.60, 50)))
+    thin = YesBook(bids=(Level(0.50, 50),), asks=())
+    gross, _, filled = arb.gap_for_direction(deep, thin, 100, zero_fee, zero_fee)
+    assert filled == 50
+    assert gross == pytest.approx(0.40 + 0.50)  # not 0.50 + 0.50, the average over 100

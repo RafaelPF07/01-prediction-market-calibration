@@ -249,13 +249,36 @@ def build_sample(
         store.finish_run(run_id, len(todo), 0, errors)
 
 
+@app.command("fill-quotes")
+def fill_quotes(lookback_days: int = typer.Option(30)) -> None:
+    """Kalshi: fetch the standing quote for sampled markets with no recent candle (live)."""
+    s = _settings()
+    kc = _kalshi(s)
+    with _store(s) as store:
+        for panel, horizon in sampling.PANELS_H.items():
+            rows = store.frame(
+                """SELECT market_id, ref_ts FROM study_sample s WHERE panel=? AND venue='kalshi'
+                   AND NOT EXISTS (SELECT 1 FROM price_history h WHERE h.venue='kalshi'
+                     AND h.market_id=s.market_id AND h.source='kalshi_candle_ask_close'
+                     AND h.ts BETWEEN s.ref_ts - ? AND s.ref_ts - ?)""",
+                (panel, (horizon + 6) * 3600, horizon * 3600),
+            )
+            refs = {str(r.market_id): int(r.ref_ts) for r in rows.itertuples()}
+            n = sampling.fetch_standing_quotes(
+                kc, store, refs, horizon, lookback_days=lookback_days
+            )
+            typer.echo(f"panel {panel}: {len(refs)} markets without a recent quote, {n} points")
+
+
 def _utc(day: str) -> int:
     return sampling.day_bounds(date.fromisoformat(day))[0]
 
 
 @app.command("fetch-markets")
 def fetch_markets(
-    kalshi_series: str = typer.Option(..., help="Comma-separated series; SENATE?? = any 2 chars."),
+    kalshi_series: str = typer.Option(
+        ..., help="Comma-separated series; wildcards ? and * allowed."
+    ),
     poly_tags: str = typer.Option(..., help="Comma-separated Polymarket event tag slugs."),
     question: str = typer.Option(".", help="Regex the Polymarket question must match."),
     start: str = typer.Option(..., help="Earliest end date, YYYY-MM-DD."),
@@ -266,7 +289,7 @@ def fetch_markets(
     s = _settings()
     kc = _kalshi(s)
     wanted = kalshi_series.split(",")
-    if any("?" in w for w in wanted):
+    if any(set(w) & set("?*") for w in wanted):
         known = [str(x["ticker"]) for x in kc.list_series()]
         wanted = [t for t in known if any(fnmatchcase(t, w) for w in wanted)]
         typer.echo(f"{len(wanted)} Kalshi series match")
@@ -378,10 +401,17 @@ def match(
 
     s = _settings()
     with _store(s) as store:
+        now = int(time.time())
+        pools = [
+            [m for m in store.get_markets(venue, status) if settled or (m.close_ts or now) >= now]
+            for venue, status in (
+                (Venue.KALSHI, "finalized" if settled else "active"),
+                (Venue.POLYMARKET, "closed" if settled else "active"),
+            )
+        ]
         try:
             cands = matching.candidate_matches(
-                store.get_markets(Venue.KALSHI, "finalized" if settled else "active"),
-                store.get_markets(Venue.POLYMARKET, "closed" if settled else "active"),
+                *pools,
                 min_score=min_score,
                 max_close_gap_seconds=close_gap_days * 86400,
             )
@@ -414,14 +444,39 @@ def reject_match(kalshi_id: str, polymarket_id: str, notes: str = typer.Option("
     typer.echo("rejected" if ok else "no such candidate")
 
 
+@app.command("export-review")
+def export_review(out: Path = typer.Option(Path("reports/final/match_review.csv"))) -> None:
+    """Write every reviewed pair with its decision and note, for checking by hand."""
+    with _store(_settings()) as store:
+        df = store.frame(
+            """SELECT m.status, m.kalshi_id, k.question AS kalshi_question, k.yes_label,
+                      m.polymarket_id, p.question AS polymarket_question,
+                      ROUND(m.score, 3) AS score,
+                      m.flags, m.notes
+               FROM matches m
+               JOIN markets k ON k.venue='kalshi' AND k.market_id=m.kalshi_id
+               JOIN markets p ON p.venue='polymarket' AND p.market_id=m.polymarket_id
+               WHERE m.status IN ('confirmed','rejected') ORDER BY m.kalshi_id, m.polymarket_id"""
+        )
+    df.to_csv(out, index=False, encoding="utf-8")
+    typer.echo(f"{len(df)} reviewed pairs written to {out}")
+
+
 @app.command()
-def gaps(size: float = typer.Option(100.0, help="Contracts per leg.")) -> None:
-    """Compute fee-adjusted gaps on confirmed matches from the latest stored books."""
-    from pmcal.core import arbitrage, fees, probability
+def gaps(
+    size: float = typer.Option(100.0, help="Contracts per leg."),
+    max_age: int = typer.Option(600, help="Ignore stored books older than this many seconds."),
+) -> None:
+    """Fee-adjusted gaps on confirmed matches. Run `snapshot-pairs` first: both books must be
+    recent and taken within a minute of each other."""
+    from pmcal import study as study_mod
+    from pmcal.core import arbitrage, probability
 
     s = _settings()
     with _store(s) as store:
         results = []
+        skipped = 0
+        oldest = int(time.time()) - max_age
         markets = {(m.venue, m.market_id): m for m in store.get_markets()}
         try:
             for mt in store.get_matches("confirmed"):
@@ -429,14 +484,16 @@ def gaps(size: float = typer.Option(100.0, help="Contracts per leg.")) -> None:
                 pb = store.latest_book(Venue.POLYMARKET, mt.polymarket_id)
                 if kb is None or pb is None:
                     continue
-                pmkt = markets.get((Venue.POLYMARKET, mt.polymarket_id))
-                rate = float((pmkt.fee_info.get("rate") if pmkt else 0) or 0)  # type: ignore[arg-type]
+                if abs(kb.ts - pb.ts) > 60 or min(kb.ts, pb.ts) < oldest:
+                    skipped += 1
+                    continue
+                infos = [
+                    markets[key].fee_info if key in markets else {}
+                    for key in ((Venue.KALSHI, mt.kalshi_id), (Venue.POLYMARKET, mt.polymarket_id))
+                ]
 
-                def kfee(p: float, n: float) -> float:
-                    return fees.kalshi_fee(p, n)
-
-                def pfee(p: float, n: float, rate: float = rate) -> float:
-                    return fees.polymarket_fee(p, n, fee_rate=rate)
+                def fee(venue: str, info: dict[str, object]) -> arbitrage.FeeFn:
+                    return lambda p, n: study_mod.fee_per_contract(venue, p, info, order_size=n) * n
 
                 results += arbitrage.cross_venue_gaps(
                     mt,
@@ -444,14 +501,19 @@ def gaps(size: float = typer.Option(100.0, help="Contracts per leg.")) -> None:
                     probability.polymarket_yes_book(pb),
                     ts=max(kb.ts, pb.ts),
                     size=size,
-                    kalshi_fee=kfee,
-                    poly_fee=pfee,
+                    kalshi_fee=fee("kalshi", infos[0]),
+                    poly_fee=fee("polymarket", infos[1]),
                 )
         except NotImplementedError as exc:
             _core_missing(exc)
             return
         store.insert_gaps(results)
-        for g in results:
+        positive = sum(g.net_edge > 0 for g in results)
+        typer.echo(
+            f"{len(results)} directions priced, {positive} positive after fees; "
+            f"{skipped} pairs skipped (old or unsynchronised books)"
+        )
+        for g in sorted(results, key=lambda g: -g.net_edge)[:20]:
             typer.echo(f"{g.kalshi_id} / {g.polymarket_id} {g.direction}: net {g.net_edge:+.4f}")
 
 
@@ -459,10 +521,10 @@ def gaps(size: float = typer.Option(100.0, help="Contracts per leg.")) -> None:
 def calibrate(
     horizon_hours: int = typer.Option(24, help="Score the price this many hours before close."),
     bins: int = typer.Option(10),
-    kalshi_source: str = typer.Option("kalshi_candle_trade_close"),
+    kalshi_source: str = typer.Option("kalshi_mid"),
     poly_source: str = typer.Option("poly_data_prices_history"),
 ) -> None:
-    """Brier, log loss, Murphy decomposition and charts per venue (uses core.calibration)."""
+    """Quick look at everything stored, sample or not. The results come from `pmcal study`."""
     from pmcal import plotting
     from pmcal.core import calibration as cal
 
@@ -476,12 +538,16 @@ def calibrate(
                 sub = hist[hist["venue"] == venue]
                 if sub.empty:
                     continue
+                if source == cal.KALSHI_MID:
+                    sub = cal.quote_mid_history(sub)
                 f = cal.forecasts_at_horizon(sub, horizon_hours * 3600, source)
                 if f.empty:
                     continue
                 p, y = f["p"].to_numpy(float), f["y"].to_numpy(float)
                 m = cal.murphy_decomposition(p, y, bins)
-                lo, hi = cal.bootstrap_ci(cal.brier_score, p, y)
+                lo, hi = cal.bootstrap_ci(
+                    cal.brier_score, p, y, groups=f["event_id"].astype(str).tolist()
+                )
                 typer.echo(
                     f"{venue}: n={len(f)} brier={m.brier:.4f} [{lo:.4f}, {hi:.4f}] "
                     f"logloss={cal.log_loss(p, y):.4f} REL={m.reliability:.4f} "
@@ -506,15 +572,22 @@ def calibrate(
 def report(out: Path = typer.Option(None, help="Output HTML path.")) -> None:
     """Build the static HTML dashboard (reports/index.html)."""
     s = _settings()
-    figdir = s.reports_dir / "figures"
+    final = s.reports_dir / "final"
 
     def calib_html() -> str:
-        pngs = sorted(figdir.glob("*.png"))
-        if not pngs:
-            raise NotImplementedError("no figures yet: run `pmcal calibrate`")
         import base64
 
-        return "".join(
+        import pandas as pd
+
+        from pmcal.report import df_to_html
+
+        pngs = sorted(final.glob("*.png"))
+        if not pngs:
+            raise NotImplementedError("no figures yet: run `pmcal study`")
+        keep = ["spec", "venue", "n", "events", "brier", "lo", "hi", "log_loss"]
+        keep += ["reliability", "rel_null_q95", "resolution", "uncertainty"]
+        table = df_to_html(pd.read_csv(final / "scores.csv")[keep])
+        return table + "".join(
             f"<p><img alt='{p.stem}' src='data:image/png;base64,"
             f"{base64.b64encode(p.read_bytes()).decode()}'></p>"
             for p in pngs

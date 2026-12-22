@@ -77,7 +77,7 @@ def microprice(book: YesBook) -> float | None:
     Question to answer before coding: if the bid has 1000 contracts and the ask 10, is the
     microprice closer to the bid or the ask? Why does that make sense?
     """
-    if not book.bids or not book.asks:
+    if mid_price(book) is None:  # empty side or crossed book
         return None
     bid, bid_size = book.bids[0].price, book.bids[0].size
     ask, ask_size = book.asks[0].price, book.asks[0].size
@@ -129,7 +129,7 @@ def remove_overround(
     """Normalise YES prices of mutually exclusive, exhaustive outcomes to sum to 1.
 
     multiplicative: p_i / sum(p)
-    additive:       p_i - (sum(p) - 1) / n   (can go negative: handle it)
+    additive:       p_i - (sum(p) - 1) / n, negatives set to 0 and the rest rescaled
 
     Ask yourself: which method treats longshots more harshly? Link this to the
     favourite-longshot bias in calibration.py.
@@ -139,7 +139,8 @@ def remove_overround(
     if method == "multiplicative":
         return [p / total for p in prices]
     overround = total - 1
-    return [p - overround / n for p in prices]
+    shifted = [max(0.0, p - overround / n) for p in prices]
+    return [p / sum(shifted) for p in shifted]
 
 
 def walk_book(levels: Sequence[Level], size: float) -> tuple[float, float]:

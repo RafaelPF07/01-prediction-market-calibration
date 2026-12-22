@@ -19,6 +19,7 @@ What makes a positive "net edge" not real money:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 
 from pmcal.core.probability import walk_book
@@ -44,11 +45,14 @@ def gap_for_direction(
     """Return (gross_cost_per_contract, fees_per_contract, filled_size) for buying `size`
     YES against book_yes.asks and `size` NO against book_no_side.bids (NO price = 1 - bid).
 
-    Use probability.walk_book on both legs. The pair size is min(filled_yes, filled_no).
+    The pair size is what BOTH books can fill, and both legs are priced at that size. If either
+    side is empty no pair can be built: returns (nan, nan, 0.0).
     """
-    yes_vwap, yes_filled = walk_book(book_yes.asks, size)
-    bid_vwap, no_filled = walk_book(book_no_side.bids, size)
-    filled = min(yes_filled, no_filled)
+    filled = min(walk_book(book_yes.asks, size)[1], walk_book(book_no_side.bids, size)[1])
+    if filled <= 0:
+        return math.nan, math.nan, 0.0
+    yes_vwap, _ = walk_book(book_yes.asks, filled)
+    bid_vwap, _ = walk_book(book_no_side.bids, filled)
 
     no_vwap = 1 - bid_vwap
     gross_cost = yes_vwap + no_vwap
@@ -75,7 +79,8 @@ def cross_venue_gaps(
     kalshi_fee: FeeFn,
     poly_fee: FeeFn,
 ) -> list[GapResult]:
-    """Evaluate both directions for one confirmed match and return two GapResults.
+    """Evaluate both directions for one confirmed match: one GapResult per direction that has
+    depth on both legs (so none for an empty book).
 
     If match.same_direction is False, Kalshi YES corresponds to Polymarket NO: flip the
     Polymarket book first (bids <-> asks, price -> 1 - price). Carry match.flags into
@@ -91,6 +96,8 @@ def cross_venue_gaps(
     results: list[GapResult] = []
     for direction, book_a, book_b, fee_a, fee_b in directions:
         gross_cost, fees, filled = gap_for_direction(book_a, book_b, size, fee_a, fee_b)
+        if filled <= 0:
+            continue
         net_edge = 1 - gross_cost - fees
         flags = list(match.flags)
         if filled < size:

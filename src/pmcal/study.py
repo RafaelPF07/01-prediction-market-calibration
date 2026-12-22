@@ -39,6 +39,8 @@ class Spec:
     kalshi_source: str = cal.KALSHI_MID
     min_volume: float = 0.0
     one_per_event: bool = False
+    max_spread: float = 0.10
+    carry_quotes: bool = False  # Kalshi: use the quote still standing, however old
 
 
 PRIMARY = Spec("24h", "24h", 24)
@@ -54,22 +56,29 @@ SPECS = (
     Spec("168h, volume >= 1000", "168h", 168, min_volume=1000),
     Spec("24h, one market per event", "24h", 24, one_per_event=True),
     Spec("168h, one market per event", "168h", 168, one_per_event=True),
+    # Added after the first run, to test two explanations of what it showed (see ADR-015).
+    Spec("24h, standing quote", "24h", 24, carry_quotes=True),
+    Spec("168h, standing quote", "168h", 168, carry_quotes=True),
+    Spec("24h, any spread", "24h", 24, max_spread=1.0),
+    Spec("168h, any spread", "168h", 168, max_spread=1.0),
 )
 
 
-def fee_per_contract(venue: str, price: float, fee_info: dict[str, Any]) -> float:
-    """Taker fee per contract for a 100-contract order. Prices at 0 or 1 carry no fee."""
+def fee_per_contract(
+    venue: str, price: float, fee_info: dict[str, Any], order_size: float = ORDER_SIZE
+) -> float:
+    """Taker fee per contract for an order of `order_size` contracts (0 at a price of 0 or 1)."""
     if not 0 < price < 1:
         return 0.0
     if venue == "kalshi":
         multiplier = float(fee_info.get("multiplier", 1.0))
-        return fees.fee_per_contract("kalshi", price, ORDER_SIZE, multiplier=multiplier)
+        return fees.fee_per_contract("kalshi", price, order_size, multiplier=multiplier)
     if fee_info.get("fees_enabled") is False:
         return 0.0
     return fees.fee_per_contract(
         "polymarket",
         price,
-        ORDER_SIZE,
+        order_size,
         fee_rate=float(fee_info.get("rate") or 0.0),
         exponent=float(fee_info.get("exponent") or 1.0),
     )
@@ -83,13 +92,23 @@ def scored_markets(
     sampled = hist["market_id"].nunique()
     hist = hist[hist["volume"] >= spec.min_volume]
     source = spec.kalshi_source if venue == "kalshi" else POLY_SOURCE
+    staleness: int | None = 6 * HOUR
+    if spec.carry_quotes and venue == "kalshi":
+        # keep one row for markets without any quote, so they are still counted
+        newest = cal.quote_in_force(hist, spec.horizon_h * HOUR)
+        rest = hist[~hist["market_id"].isin(newest["market_id"])].drop_duplicates("market_id")
+        hist = pd.concat([newest, rest.assign(source=None, price=np.nan)], ignore_index=True)
+        staleness = None
+    limits = {"max_staleness_seconds": staleness}
     counts = {
         "sampled": sampled,
         "below_volume_filter": sampled - hist["market_id"].nunique(),
-        **cal.exclusion_counts(hist, spec.horizon_h * HOUR, source),
+        **cal.exclusion_counts(
+            hist, spec.horizon_h * HOUR, source, max_spread=spec.max_spread, **limits
+        ),
     }
-    prices = cal.quote_mid_history(hist) if source == cal.KALSHI_MID else hist
-    f = cal.forecasts_at_horizon(prices, spec.horizon_h * HOUR, source)
+    prices = cal.quote_mid_history(hist, spec.max_spread) if source == cal.KALSHI_MID else hist
+    f = cal.forecasts_at_horizon(prices, spec.horizon_h * HOUR, source, **limits)
     if spec.one_per_event:  # first by market id: arbitrary but fixed
         f = f.sort_values("market_id").drop_duplicates("event_id")
         counts["dropped_same_event"] = counts["scored"] - len(f)
@@ -247,9 +266,10 @@ def paired_table(
         JOIN resolutions rk ON rk.venue = 'kalshi' AND rk.market_id = m.kalshi_id
         JOIN resolutions rp ON rp.venue = 'polymarket' AND rp.market_id = m.polymarket_id
         WHERE m.status = 'confirmed' AND rk.outcome IS NOT NULL AND rp.outcome IS NOT NULL
-        ORDER BY m.kalshi_id
+        ORDER BY m.kalshi_id, m.score DESC
     """
-    for _, r in store.frame(sql).iterrows():
+    # A few Kalshi markets match two Polymarket ones; keep the closest so none counts twice.
+    for _, r in store.frame(sql).drop_duplicates("kalshi_id").iterrows():
         cutoff = int(r["ref_ts"]) - horizon_h * HOUR
         if min(r["k_done"], r["p_done"]) <= cutoff:
             continue

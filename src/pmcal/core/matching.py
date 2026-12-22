@@ -123,15 +123,15 @@ _NOT_NAMES = frozenset(
     {"fc", "afc", "cf", "sc", "ac", "cd", "club", "party", "both", "teams", "team", "score", "win"}
 )
 
-# Names where a mismatch settles the question: two markets that each name a different one of
-# these are about different things, whatever else they share. Multi-word names stay together.
+# Names (and offices) where a mismatch settles the question: two markets that each name a
+# different one of these are about different things. Multi-word names stay together.
 _KNOWN_NAMES = (
     "united states|united kingdom|saudi arabia|south korea|north korea|new zealand|south africa|"
     "israel|lebanon|syria|iran|iraq|qatar|egypt|turkey|jordan|yemen|russia|ukraine|china|taiwan|"
     "japan|india|pakistan|australia|austria|belgium|canada|mexico|brazil|argentina|chile|peru|"
     "colombia|venezuela|cuba|panama|greenland|denmark|norway|sweden|finland|netherlands|germany|"
     "france|spain|portugal|italy|greece|switzerland|poland|hungary|romania|ireland|singapore|"
-    "democratic|republican|"
+    "democratic|republican|senate|house|governor|mayor|"
     "new york|new jersey|new hampshire|new mexico|north carolina|south carolina|north dakota|"
     "south dakota|west virginia|rhode island|alabama|alaska|arizona|arkansas|california|"
     "colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|"
@@ -161,6 +161,7 @@ class MatchFeatures:
     subject: frozenset[str] = field(default_factory=frozenset)  # names in the outcome label
     label_only: frozenset[str] = field(default_factory=frozenset)  # in the label, not the question
     direction: str | None = None  # "up", "down", "hold" or None
+    percentages: tuple[float, ...] = ()  # numbers with a % sign in the question
     question_comparator: str | None = None  # same, but only if the question itself says it
     comparator: str | None = None  # ">", ">=", "<", "<=", "=" or None
     negated: bool = False
@@ -175,7 +176,7 @@ def normalise_question(text: str) -> str:
     plain = unicodedata.normalize("NFKD", text)  # "Atl\u00e9tico" -> "Atletico"
     out = "".join(ch for ch in plain if not unicodedata.combining(ch)).lower()
     # The Fed moves in 25bp steps: ">25bps" (Kalshi) and "50+ bps" (Polymarket) are one bracket.
-    out = re.sub(r">\s*25\s*(?=bps)", "50 ", out)
+    out = re.sub(r"(?:>|\bmore than )\s*25\s*(?=bps)", "50 ", out)
     # Kalshi words the hold bracket as "Hike rates by 0bps".
     out = re.sub(r"\b(?:hike|cut) rates by 0\s*bps", "no change in rates", out)
     out = re.sub(r"\bu\.s\.(a\.)?", "us", out)
@@ -311,6 +312,7 @@ def extract_features(market: Market) -> MatchFeatures:
         subject=subject,
         label_only=subject - question_names,
         direction=_extract_direction(normalised),
+        percentages=tuple(float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*%", market.question)),
         question_comparator=_extract_comparator(normalised),
         comparator=comparator,
         negated=negated,
@@ -353,6 +355,8 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
     score = fuzz.token_set_ratio(a.normalised_text, b.normalised_text) / 100
     if a.numbers and b.numbers and set(a.numbers) != set(b.numbers):
         score *= 0.3
+    if bool(a.percentages) != bool(b.percentages):  # "win" vs "win by 35% or more"
+        score *= 0.5
     # Rule texts explain other brackets too ("a hike of more than 25bps resolves ..."), so only
     # comparators in the questions count against a pair; the rules version is just a flag.
     if (

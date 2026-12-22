@@ -80,3 +80,23 @@ def test_walk_book() -> None:
     assert filled == 850 and vwap == pytest.approx(395 / 850)
     vwap, filled = pr.walk_book((), 10)
     assert filled == 0.0 and math.isnan(vwap)
+
+
+@pytest.mark.parametrize(
+    "book",
+    [
+        YesBook(bids=(), asks=()),
+        YesBook(bids=(Level(0.4, 1),), asks=()),
+        YesBook(bids=(), asks=(Level(0.4, 1),)),
+        YesBook(bids=(Level(0.6, 1),), asks=(Level(0.5, 1),)),  # crossed
+    ],
+)
+def test_no_price_from_an_empty_or_crossed_book(book: YesBook) -> None:
+    assert pr.mid_price(book) is None
+    assert pr.microprice(book) is None
+
+
+def test_additive_overround_never_goes_negative() -> None:
+    out = pr.remove_overround([0.70, 0.40, 0.01], "additive")
+    assert min(out) == 0.0
+    assert sum(out) == pytest.approx(1.0)

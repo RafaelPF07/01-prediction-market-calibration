@@ -314,6 +314,27 @@ def test_real_pairs_from_december(kq: str, label: str, pq: str, same: bool) -> N
     assert score >= 0.75 if same else score < 0.75
 
 
+@pytest.mark.parametrize(
+    "pq",
+    [
+        "Will the Republicans win the Alabama governor race in 2026?",
+        "Will the Republican Party candidate win the 2026 Alabama Senate election by 35% or more?",
+    ],
+)
+def test_office_and_margin_must_match(pq: str) -> None:
+    q = "Will Republicans win the Senate race in Alabama?"
+    assert _pair(q, "Barry Moore", pq) < 0.75
+    assert (
+        _pair(q, "Barry Moore", "Will the Republicans win the Alabama Senate race in 2026?") > 0.9
+    )
+
+
+def test_more_than_25bps_in_words() -> None:
+    q = "Will the Reserve Bank of India hike more than 25bps at the December meeting?"
+    p = "Will the Reserve Bank of India increase the repo rate by 25 bps at the December meeting?"
+    assert _pair(q, "Hike more than 25bps", p) < 0.5
+
+
 def test_comparators_quoted_in_rules_do_not_break_a_pair() -> None:
     """Kalshi's Fed rules quote the other brackets, Polymarket's do not."""
     k_mkt = Market(
