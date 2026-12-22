@@ -20,7 +20,7 @@ Parsing functions are pure (dict in, dataclass out) so they are tested against J
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -169,8 +169,12 @@ class KalshiClient:
         page_size: int = 200,
         max_pages: int | None = None,
         historical: bool = False,
+        exclude_combos: bool = False,
     ) -> Iterator[dict[str, Any]]:
-        """Yield raw market dicts across pages. `status` in {unopened, open, closed, settled}."""
+        """Yield raw market dicts across pages. `status` in {unopened, open, closed, settled}.
+
+        `exclude_combos` drops multivariate (parlay) markets, which otherwise swamp the list.
+        """
         path = "/historical/markets" if historical else "/markets"
         cursor: str | None = None
         pages = 0
@@ -183,6 +187,7 @@ class KalshiClient:
                 "event_ticker": event_ticker,
                 "min_settled_ts": min_settled_ts,
                 "max_settled_ts": max_settled_ts,
+                "mve_filter": "exclude" if exclude_combos else None,
             }
             data = self.http.get_json(path, params)
             yield from data.get("markets") or []
@@ -195,6 +200,30 @@ class KalshiClient:
         path = f"/historical/markets/{ticker}" if historical else f"/markets/{ticker}"
         data: dict[str, Any] = self.http.get_json(path)["market"]
         return data
+
+    def get_markets_by_ticker(self, tickers: Sequence[str]) -> list[dict[str, Any]]:
+        """Up to 100 markets in one call."""
+        data = self.http.get_json("/markets", {"tickers": ",".join(tickers), "limit": 1000})
+        result: list[dict[str, Any]] = data.get("markets") or []
+        return result
+
+    def get_candlesticks_batch(
+        self, tickers: Sequence[str], start_ts: int, end_ts: int, period_interval: int = 60
+    ) -> list[PricePoint]:
+        """Candles for up to 100 markets: GET /markets/candlesticks (max 10,000 periods)."""
+        data = self.http.get_json(
+            "/markets/candlesticks",
+            {
+                "market_tickers": ",".join(tickers),
+                "start_ts": start_ts,
+                "end_ts": end_ts,
+                "period_interval": period_interval,
+            },
+        )
+        out: list[PricePoint] = []
+        for entry in data.get("markets") or []:
+            out.extend(parse_candlesticks(entry, entry["market_ticker"]))
+        return out
 
     def get_orderbook(self, ticker: str, ts: int, depth: int | None = None) -> RawBook:
         data = self.http.get_json(f"/markets/{ticker}/orderbook", {"depth": depth})

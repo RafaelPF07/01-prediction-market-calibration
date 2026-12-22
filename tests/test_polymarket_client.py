@@ -111,10 +111,7 @@ def test_iter_markets_closed_uses_recent_first_endpoint() -> None:
             return httpx.Response(200, json=_markets("polymarket_markets_page1.json"))
         return httpx.Response(200, json=_markets("polymarket_markets_page2.json"))
 
-    ids = [
-        m["id"]
-        for m in _client({"/markets": handler}).iter_markets(closed=True, page_size=2)
-    ]
+    ids = [m["id"] for m in _client({"/markets": handler}).iter_markets(closed=True, page_size=2)]
     assert ids == ["501", "502", "503"]
 
 
@@ -150,3 +147,17 @@ def test_prices_history_v2_follows_cursor_and_windows() -> None:
 
 def test_midpoint() -> None:
     assert _client({"/midpoint": {"mid": "0.085"}}).get_midpoint("TOK") == 0.085
+
+
+def test_final_price_row_is_dropped() -> None:
+    """Data v2 ends every response with the CURRENT price (resolution_seconds 0). For a resolved
+    market that is the answer, even when the window ended days earlier. Real response for the
+    2026 House-control market, asked for data up to ten days before the result."""
+    raw = {
+        "data": [
+            {"timestamp": 1792926000, "price": 0.915, "resolution_seconds": 3600},
+            {"timestamp": 1792929600, "price": 0.915, "resolution_seconds": 3600},
+            {"timestamp": 1792933200, "price": 1.0, "resolution_seconds": 0},
+        ]
+    }
+    assert [p.price for p in pm.parse_prices_history(raw, "562802")] == [0.915, 0.915]

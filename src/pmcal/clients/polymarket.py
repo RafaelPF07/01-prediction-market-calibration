@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
-from datetime import datetime
+from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from pmcal.clients.http import JsonHttpClient
@@ -200,7 +200,13 @@ def parse_book(raw: dict[str, Any], market_id: str, ts: int) -> RawBook:
 
 
 def parse_prices_history(raw: dict[str, Any], market_id: str) -> list[PricePoint]:
-    """Accept both the CLOB shape {"history":[{t,p}]} and Data v2 {"data":[{timestamp,price}]}."""
+    """Accept both the CLOB shape {"history":[{t,p}]} and Data v2 {"data":[{timestamp,price}]}.
+
+    Data v2 appends one row with `resolution_seconds` 0 at the end of the requested window. For
+    a resolved market that row carries the FINAL price (0 or 1) whatever `end` was: asking for
+    data up to ten days before the 2026 House result returned 0.915, 0.915, 1.0. Keeping it
+    would be look-ahead bias, so it is dropped here (docs/DECISIONS.md ADR-011).
+    """
     out: list[PricePoint] = []
     for row in raw.get("history") or []:
         out.append(
@@ -213,6 +219,8 @@ def parse_prices_history(raw: dict[str, Any], market_id: str) -> list[PricePoint
             )
         )
     for row in raw.get("data") or []:
+        if row.get("resolution_seconds") == 0:
+            continue
         out.append(
             PricePoint(
                 Venue.POLYMARKET,
@@ -293,6 +301,33 @@ class PolymarketClient:
             pages += 1
             if len(page) < params["limit"] or (max_pages is not None and pages >= max_pages):
                 return
+
+    def iter_closed_by_end_date(self, start_ts: int, end_ts: int) -> Iterator[dict[str, Any]]:
+        """Every closed, traded market whose scheduled end is in [start_ts, end_ts], with tags."""
+        cursor: str | None = None
+        while True:
+            data = self.gamma.get_json(
+                "/markets/keyset",
+                {
+                    "limit": 100,
+                    "closed": "true",
+                    "end_date_min": datetime.fromtimestamp(start_ts, UTC).isoformat(),
+                    "end_date_max": datetime.fromtimestamp(end_ts, UTC).isoformat(),
+                    "include_tag": "true",
+                    "after_cursor": cursor,
+                },
+            )
+            yield from data.get("markets") or []
+            cursor = data.get("next_cursor") or None
+            if not cursor:
+                return
+
+    def get_markets_by_id(self, ids: Sequence[str], *, closed: bool) -> list[dict[str, Any]]:
+        data: list[dict[str, Any]] = self.gamma.get_json(
+            "/markets",
+            {"id": list(ids), "closed": "true" if closed else "false", "limit": len(ids)},
+        )
+        return data
 
     def get_market(self, market_id: str) -> dict[str, Any]:
         data: dict[str, Any] = self.gamma.get_json(f"/markets/{market_id}")
