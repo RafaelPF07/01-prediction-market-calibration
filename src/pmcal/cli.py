@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
 import typer
 
-from pmcal import collector
+from pmcal import collector, sampling
 from pmcal.clients.http import JsonHttpClient
 from pmcal.clients.kalshi import KalshiClient
 from pmcal.clients.polymarket import PolymarketClient
@@ -182,6 +183,69 @@ def backfill(
                 _poly(s), store, max_markets=max_markets, lookback_days=lookback_days
             )
             typer.echo(f"polymarket: {st}")
+
+
+@app.command("build-sample")
+def build_sample(
+    days: int = typer.Option(6, help="Random days to list in full."),
+    clusters: int = typer.Option(100, help="Events drawn per venue, panel and category."),
+    per_cluster: int = typer.Option(2, help="Markets drawn per event."),
+    seed: int = typer.Option(20261222),
+    start: str = typer.Option("2026-11-01"),
+    end: str = typer.Option("2026-12-19"),
+) -> None:
+    """Draw the random study sample and download its price windows (live, slow, resumable)."""
+    s = _settings()
+    kc, pc = _kalshi(s), _poly(s)
+    chosen = sampling.choose_days(date.fromisoformat(start), date.fromisoformat(end), days, seed)
+    typer.echo(f"days: {', '.join(map(str, chosen))}")
+    tag = f"{start}_{end}_{days}_{seed}"
+    series = kc.list_series()
+    categories = {str(x["ticker"]): str(x.get("category")) for x in series}
+    multipliers = {str(x["ticker"]): float(x.get("fee_multiplier") or 0) for x in series}
+    drawn: list[tuple[str, sampling.SampleRow]] = []
+    for venue in ("kalshi", "polymarket"):
+        path = s.db_path.parent / "raw" / f"census_{venue}_{tag}.jsonl"
+        if not path.exists():
+            if venue == "kalshi":
+                rows, counts = sampling.census_kalshi(kc, chosen, categories)
+            else:
+                rows, counts = sampling.census_polymarket(pc, chosen)
+            sampling.save_census(path, rows, counts)
+        rows, counts = sampling.load_census(path)
+        typer.echo(f"{venue} census: {dict(sorted(counts.items()))}")
+        for panel in sampling.PANELS_H:
+            picked = sampling.draw(
+                rows,
+                panel=panel,
+                clusters_per_category=clusters,
+                markets_per_cluster=per_cluster,
+                seed=seed,
+            )
+            typer.echo(f"  {venue} panel {panel}: {len(picked)} markets drawn")
+            drawn += [(panel, r) for r in picked]
+    with _store(s) as store:
+        store.replace_study_sample(
+            (p, r.venue, r.market_id, r.category, r.cluster_id, r.ref_ts, r.volume)
+            for p, r in drawn
+        )
+        have = store.markets_with_history()
+        todo = {(r.venue, r.market_id): r for _, r in drawn if (r.venue, r.market_id) not in have}
+        typer.echo(f"{len(todo)} markets still need prices")
+        run_id = store.start_run("both", "build-sample")
+        tokens = sampling.store_details(kc, pc, store, list(todo.values()), categories, multipliers)
+        n = sampling.fetch_kalshi_windows(
+            kc, store, {m: r.ref_ts for (v, m), r in todo.items() if v == "kalshi"}
+        )
+        typer.echo(f"kalshi: {n} price points")
+        n, errors = sampling.fetch_poly_windows(
+            pc,
+            store,
+            {m: r.ref_ts for (v, m), r in todo.items() if v == "polymarket" and m in tokens},
+            tokens,
+        )
+        typer.echo(f"polymarket: {n} price points, {errors} errors")
+        store.finish_run(run_id, len(todo), 0, errors)
 
 
 @app.command()

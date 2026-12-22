@@ -29,7 +29,7 @@ from pmcal.models import (
     Venue,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -136,6 +136,17 @@ CREATE TABLE IF NOT EXISTS gaps (
 );
 CREATE INDEX IF NOT EXISTS ix_gaps_pair_ts ON gaps (kalshi_id, polymarket_id, ts);
 
+CREATE TABLE IF NOT EXISTS study_sample (
+    panel TEXT NOT NULL,
+    venue TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    cluster_id TEXT NOT NULL,
+    ref_ts INTEGER NOT NULL,
+    volume REAL NOT NULL,
+    PRIMARY KEY (panel, venue, market_id)
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     run_id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_ts INTEGER NOT NULL,
@@ -199,6 +210,7 @@ class Store:
             "price_history",
             "matches",
             "gaps",
+            "study_sample",
             "runs",
         ]
         return {
@@ -466,6 +478,44 @@ class Store:
                 rows,
             )
         return len(rows)
+
+    # ----- study sample -----------------------------------------------------------------
+    def replace_study_sample(
+        self, rows: Iterable[tuple[str, str, str, str, str, int, float]]
+    ) -> int:
+        """Rows: (panel, venue, market_id, category, cluster_id, ref_ts, volume)."""
+        items = list(rows)
+        with self.tx() as c:
+            c.execute("DELETE FROM study_sample")
+            c.executemany("INSERT INTO study_sample VALUES (?,?,?,?,?,?,?)", items)
+        return len(items)
+
+    def markets_with_history(self) -> set[tuple[str, str]]:
+        """(venue, market_id) pairs that already have price points: never fetch them twice."""
+        rows = self.conn.execute("SELECT DISTINCT venue, market_id FROM price_history")
+        return {(r["venue"], r["market_id"]) for r in rows}
+
+    def study_history(self, panel: str) -> pd.DataFrame:
+        """One row per price point for the markets of one study panel.
+
+        `close_ts` is the scheduled end (`ref_ts`), not the actual close: see sampling.py.
+        `event_id` is the cluster id. Markets without any price point appear once with NULL
+        ts/source/price, so they can be counted instead of vanishing.
+        """
+        return self.frame(
+            """
+            SELECT s.venue, s.market_id, s.category, s.cluster_id AS event_id, s.volume,
+                   s.ref_ts AS close_ts, r.resolved_ts, r.outcome, m.fee_info,
+                   h.ts, h.source, h.price
+            FROM study_sample s
+            JOIN markets m ON m.venue = s.venue AND m.market_id = s.market_id
+            JOIN resolutions r ON r.venue = s.venue AND r.market_id = s.market_id
+            LEFT JOIN price_history h ON h.venue = s.venue AND h.market_id = s.market_id
+            WHERE s.panel = ? AND r.outcome IS NOT NULL
+            ORDER BY s.venue, s.market_id, h.source, h.ts
+            """,
+            (panel,),
+        )
 
     # ----- analysis frames --------------------------------------------------------------
     def frame(self, sql: str, params: tuple[object, ...] = ()) -> pd.DataFrame:
