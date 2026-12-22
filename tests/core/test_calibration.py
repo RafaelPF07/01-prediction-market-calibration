@@ -1,4 +1,4 @@
-"""Tests for core.calibration. Rafael: delete the pytestmark line once your code passes."""
+"""Tests for core.calibration."""
 
 from __future__ import annotations
 
@@ -140,3 +140,92 @@ def test_forecasts_at_horizon_one_row_per_market() -> None:
     f = cal.forecasts_at_horizon(hist, horizon_seconds=500, source="s")
     assert set(f.columns) >= {"venue", "market_id", "p", "y", "close_ts"}
     assert f.set_index("market_id")["p"].to_dict() == {"A": 0.6, "B": 0.4}
+
+
+# ----- study helpers: mid prices, exclusions, fees in the FLB table, paired bootstrap -------
+
+
+def _quotes(rows: list[tuple[int, float, float]], **over: object) -> pd.DataFrame:
+    """Kalshi-style history: one bid row and one ask row per (ts, bid, ask)."""
+    out = []
+    for ts, bid, ask in rows:
+        for source, price in (("kalshi_candle_bid_close", bid), ("kalshi_candle_ask_close", ask)):
+            out.append(
+                {
+                    "venue": "kalshi",
+                    "market_id": "A",
+                    "category": "sports",
+                    "event_id": "E",
+                    "close_ts": 100_000,
+                    "resolved_ts": 100_000,
+                    "outcome": 1,
+                    "ts": ts,
+                    "source": source,
+                    "price": price,
+                    **over,
+                }
+            )
+    return pd.DataFrame(out)
+
+
+def test_quote_mid_history_averages_and_drops_wide_quotes() -> None:
+    hist = _quotes([(10, 0.40, 0.44), (20, 0.0, 1.0), (30, 0.50, 0.52)])
+    mid = cal.quote_mid_history(hist, max_spread=0.10)
+    assert mid["ts"].tolist() == [10, 30]  # the empty book at ts=20 says nothing
+    assert mid["price"].tolist() == pytest.approx([0.42, 0.51])
+    assert set(mid["source"]) == {cal.KALSHI_MID}
+
+
+def test_forecasts_drop_markets_already_resolved_at_the_cutoff() -> None:
+    """A market that resolved early must not be scored: its price is the answer."""
+    hist = _quotes([(49_000, 0.98, 1.0)], resolved_ts=40_000)
+    mid = cal.quote_mid_history(hist)
+    assert cal.forecasts_at_horizon(mid, 50_000, cal.KALSHI_MID).empty
+    assert cal.exclusion_counts(hist, 50_000, cal.KALSHI_MID) == {
+        "scored": 0,
+        "resolved_before_cutoff": 1,
+        "no_price": 0,
+        "stale_price": 0,
+    }
+
+
+def test_exclusion_counts_cover_every_market_once() -> None:
+    good = _quotes([(49_000, 0.40, 0.44)])
+    stale = _quotes([(1_000, 0.40, 0.44)], market_id="B")
+    wide = _quotes([(49_000, 0.0, 1.0)], market_id="C")
+    late = _quotes([(60_000, 0.40, 0.44)], market_id="D")  # only a price AFTER the cutoff
+    hist = pd.concat([good, stale, wide, late], ignore_index=True)
+    counts = cal.exclusion_counts(hist, 50_000, cal.KALSHI_MID)
+    assert counts == {"scored": 1, "resolved_before_cutoff": 0, "no_price": 2, "stale_price": 1}
+    mid = cal.quote_mid_history(hist)
+    f = cal.forecasts_at_horizon(mid, 50_000, cal.KALSHI_MID)
+    assert f["market_id"].tolist() == ["A"]
+    assert f["event_id"].tolist() == ["E"]
+
+
+def test_flb_table_after_fees() -> None:
+    p, y = [0.10] * 10, [1] + [0] * 9
+    t = cal.favourite_longshot_table(p, y, edges=(0.0, 0.5, 1.0), fee_per_contract=[0.01] * 10)
+    assert t["return_per_dollar"].iloc[0] == pytest.approx(0.0)
+    # pay 0.11 for something that wins 10% of the time: 0.10 / 0.11 - 1
+    assert t["return_after_fees"].iloc[0] == pytest.approx(0.10 / 0.11 - 1)
+
+
+def test_paired_brier_difference() -> None:
+    d, lo, hi = cal.paired_brier_difference(
+        [0.9, 0.2, 0.7], [0.8, 0.3, 0.7], [1, 0, 1], groups=["a", "b", "c"], n_boot=200
+    )
+    assert d == pytest.approx(((0.01 - 0.04) + (0.04 - 0.09) + 0.0) / 3)
+    assert lo <= d <= hi
+    same = cal.paired_brier_difference([0.5, 0.6], [0.5, 0.6], [1, 0], groups=["a", "b"])
+    assert same == (0.0, 0.0, 0.0)
+
+
+def test_bin_intervals_line_up_with_reliability_table() -> None:
+    p, y = _sample(400)
+    groups = [str(i // 2) for i in range(400)]
+    t = cal.reliability_table(p, y, 10)
+    ci = cal.reliability_intervals(p, y, groups, 10, n_boot=300)
+    assert ci["mean_forecast"].tolist() == pytest.approx(t["mean_forecast"].tolist())
+    assert (ci["lo"] <= t["observed_freq"] + 1e-9).all()
+    assert (ci["hi"] >= t["observed_freq"] - 1e-9).all()

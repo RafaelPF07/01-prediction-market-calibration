@@ -1,4 +1,4 @@
-"""Calibration metrics (CORE: Rafael writes these).
+"""Calibration metrics (CORE; written by Claude at Rafael's request, see ADR-014).
 
 Notation: forecasts p_i in [0, 1], outcomes y_i in {0, 1}, N forecasts.
 
@@ -30,7 +30,12 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from pmcal.core.probability import implied_probability
+
 FloatArray = npt.NDArray[np.float64]
+
+KALSHI_MID = "kalshi_candle_mid"  # derived from the bid and ask candles, never stored
+_DEFAULT_STALENESS = 6 * 3600
 
 
 @dataclass(frozen=True)
@@ -199,18 +204,78 @@ def bootstrap_ci(
     return float(lo), float(hi)
 
 
+def reliability_intervals(
+    p: Sequence[float] | FloatArray,
+    y: Sequence[int] | FloatArray,
+    groups: Sequence[str],
+    n_bins: int = 10,
+    *,
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """95% cluster-bootstrap interval for the observed frequency in each uniform bin.
+
+    Columns: mean_forecast, lo, hi (the shape plotting.reliability_diagram expects), one row
+    per row of `reliability_table`. Bins whose markets all resolved the same way get a
+    zero-width interval: that is a limit of the bootstrap, not certainty.
+    """
+    p_arr, y_arr, groups_arr = _as_float_array(p), _as_float_array(y), np.asarray(groups)
+    idx = _assign_bins(p_arr, _bin_edges(p_arr, n_bins, "uniform"))
+    rows = []
+    for b in np.unique(idx):
+        mask = idx == b
+        lo, hi = bootstrap_ci(
+            lambda _p, yy: float(np.mean(yy)),
+            p_arr[mask],
+            y_arr[mask],
+            n_boot=n_boot,
+            seed=seed,
+            groups=groups_arr[mask].tolist(),
+        )
+        rows.append({"mean_forecast": float(np.mean(p_arr[mask])), "lo": lo, "hi": hi})
+    return pd.DataFrame(rows, columns=["mean_forecast", "lo", "hi"])
+
+
+def paired_brier_difference(
+    p_a: Sequence[float] | FloatArray,
+    p_b: Sequence[float] | FloatArray,
+    y: Sequence[int] | FloatArray,
+    *,
+    groups: Sequence[str],
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> tuple[float, float, float]:
+    """Brier(A) - Brier(B) on the SAME events, with a 95% cluster-bootstrap interval.
+
+    Negative means A was closer to the truth. Each pair is resampled together, so how hard an
+    event was to forecast cancels out: that is why this is sharper than comparing two separate
+    intervals.
+    """
+    a, b, y_arr = _as_float_array(p_a), _as_float_array(p_b), _as_float_array(y)
+    if not len(a) == len(b) == len(y_arr):
+        raise ValueError("p_a, p_b and y must have the same length")
+    loss_gap = (a - y_arr) ** 2 - (b - y_arr) ** 2
+    lo, hi = bootstrap_ci(
+        lambda d, _y: float(np.mean(d)), loss_gap, y_arr, n_boot=n_boot, seed=seed, groups=groups
+    )
+    return float(np.mean(loss_gap)), lo, hi
+
+
 def favourite_longshot_table(
     p: Sequence[float] | FloatArray,
     y: Sequence[int] | FloatArray,
     edges: Sequence[float] = (0.0, 0.05, 0.10, 0.20, 0.35, 0.50, 0.65, 0.80, 0.90, 0.95, 1.0),
+    fee_per_contract: Sequence[float] | FloatArray | None = None,
 ) -> pd.DataFrame:
     """Per price bucket: n, mean_price, win_rate, return_per_dollar (= win_rate/mean_price - 1).
 
     Columns (plotting.py depends on these): bin_lower, bin_upper, n, mean_price, win_rate,
     return_per_dollar.
     The classic finding (Thaler & Ziemba 1988; Snowberg & Wolfers 2010): longshots
-    (low p) lose more per dollar than favourites. Ignore fees here; add them as a
-    second column later if you want.
+    (low p) lose more per dollar than favourites.
+
+    With `fee_per_contract` (one number per market) the table also has `return_after_fees` =
+    win_rate / (mean_price + mean_fee) - 1: the fee is extra money paid for the same payout.
     """
     p_arr = _as_float_array(p)
     y_arr = _as_float_array(y)
@@ -224,9 +289,13 @@ def favourite_longshot_table(
     grouped["bin_lower"] = edge_arr[grouped.index]
     grouped["bin_upper"] = edge_arr[grouped.index + 1]
     grouped["return_per_dollar"] = grouped["win_rate"] / grouped["mean_price"] - 1
-    return grouped.reset_index(drop=True)[
-        ["bin_lower", "bin_upper", "n", "mean_price", "win_rate", "return_per_dollar"]
-    ]
+    columns = ["bin_lower", "bin_upper", "n", "mean_price", "win_rate", "return_per_dollar"]
+    if fee_per_contract is not None:
+        fee = df.assign(fee=_as_float_array(fee_per_contract)).groupby("bin")["fee"].mean()
+        grouped["mean_fee"] = fee
+        grouped["return_after_fees"] = grouped["win_rate"] / (grouped["mean_price"] + fee) - 1
+        columns += ["mean_fee", "return_after_fees"]
+    return grouped.reset_index(drop=True)[columns]
 
 
 def price_at_horizon(
@@ -235,7 +304,7 @@ def price_at_horizon(
     close_ts: int,
     horizon_seconds: int,
     *,
-    max_staleness_seconds: int | None = 6 * 3600,
+    max_staleness_seconds: int | None = _DEFAULT_STALENESS,
 ) -> float | None:
     """The last observed price at or before close_ts - horizon_seconds.
 
@@ -253,37 +322,99 @@ def price_at_horizon(
     return float(price[idx])
 
 
+def quote_mid_history(history: pd.DataFrame, max_spread: float = 0.10) -> pd.DataFrame:
+    """Turn Kalshi bid and ask candle rows into one mid-price row per candle.
+
+    The rule is probability.implied_probability(method="mid"): no mid when a side is missing or
+    the spread is wider than `max_spread`. An empty Kalshi book reads bid 0 / ask 1; its "mid"
+    of 0.50 would be an invented coin-flip forecast. Rows keep every other column.
+    """
+    keys = ["venue", "market_id", "ts"]
+    bids = history[history["source"] == "kalshi_candle_bid_close"]
+    asks = history[history["source"] == "kalshi_candle_ask_close"]
+    merged = bids.merge(asks[[*keys, "price"]], on=keys, suffixes=("", "_ask"))
+    mids = [
+        implied_probability(bid, ask, None, method="mid", max_spread=max_spread)
+        for bid, ask in zip(merged["price"], merged["price_ask"], strict=True)
+    ]
+    merged["price"] = pd.Series(mids, index=merged.index, dtype=float)
+    merged["source"] = KALSHI_MID
+    return merged.dropna(subset=["price"])[list(history.columns)].reset_index(drop=True)
+
+
+def _forecast_or_reason(
+    group: pd.DataFrame, horizon_seconds: int, max_staleness_seconds: int | None
+) -> float | str:
+    """One market's forecast at the horizon, or the name of the rule that excludes it."""
+    close_ts = int(group["close_ts"].iloc[0])
+    resolved = group["resolved_ts"].iloc[0]
+    if pd.notna(resolved) and resolved <= close_ts - horizon_seconds:
+        return "resolved_before_cutoff"
+    group = group.dropna(subset=["price"]).sort_values("ts")
+    ts, price = group["ts"].to_numpy(dtype=np.int64), group["price"].to_numpy(dtype=np.float64)
+    if price_at_horizon(ts, price, close_ts, horizon_seconds, max_staleness_seconds=None) is None:
+        return "no_price"
+    p = price_at_horizon(
+        ts, price, close_ts, horizon_seconds, max_staleness_seconds=max_staleness_seconds
+    )
+    return "stale_price" if p is None else p
+
+
 def forecasts_at_horizon(
     history: pd.DataFrame,
     horizon_seconds: int,
     source: str,
+    *,
+    max_staleness_seconds: int | None = _DEFAULT_STALENESS,
 ) -> pd.DataFrame:
-    """Reduce `Store.resolved_with_history()` to one row per market.
+    """Reduce a price history to one row per market.
 
-    Output columns: venue, market_id, category, p, y, close_ts.
-    Filter rows to `source`, group by (venue, market_id), apply price_at_horizon, drop None.
+    Output columns: venue, market_id, category, event_id, p, y, close_ts.
+    Keeps rows from `source`, groups by market and applies price_at_horizon. Markets already
+    resolved at the cutoff are dropped: their price is the answer, not a forecast.
     """
+    columns = ["venue", "market_id", "category", "event_id", "p", "y", "close_ts"]
     rows: list[dict[str, object]] = []
     subset = history[history["source"] == source]
     for (venue, market_id), group in subset.groupby(["venue", "market_id"]):
-        group = group.sort_values("ts")
-        close_ts = int(group["close_ts"].iloc[0])
-        p = price_at_horizon(
-            group["ts"].to_numpy(),
-            group["price"].to_numpy(),
-            close_ts,
-            horizon_seconds,
-        )
-        if p is None:
+        p = _forecast_or_reason(group, horizon_seconds, max_staleness_seconds)
+        if isinstance(p, str):
             continue
+        first = group.iloc[0]
         rows.append(
             {
                 "venue": venue,
                 "market_id": market_id,
-                "category": group["category"].iloc[0],
+                "category": first["category"],
+                "event_id": first["event_id"] if "event_id" in group else market_id,
                 "p": p,
-                "y": group["outcome"].iloc[0],
-                "close_ts": close_ts,
+                "y": first["outcome"],
+                "close_ts": int(first["close_ts"]),
             }
         )
-    return pd.DataFrame(rows, columns=["venue", "market_id", "category", "p", "y", "close_ts"])
+    return pd.DataFrame(rows, columns=columns)
+
+
+def exclusion_counts(
+    history: pd.DataFrame,
+    horizon_seconds: int,
+    source: str,
+    *,
+    max_staleness_seconds: int | None = _DEFAULT_STALENESS,
+) -> dict[str, int]:
+    """How many markets were scored and why the others were not. Sums to the market count.
+
+    `history` is the raw history (for KALSHI_MID the bid and ask rows), so markets with no
+    usable price at all are still counted.
+    """
+    counts = {"scored": 0, "resolved_before_cutoff": 0, "no_price": 0, "stale_price": 0}
+    usable = quote_mid_history(history) if source == KALSHI_MID else history
+    usable = usable[usable["source"] == source]
+    by_market = dict(iter(usable.groupby(["venue", "market_id"])))
+    for key, raw in history.groupby(["venue", "market_id"]):
+        group = by_market.get(key)
+        if group is None:
+            group = raw.assign(price=np.nan)
+        result = _forecast_or_reason(group, horizon_seconds, max_staleness_seconds)
+        counts[result if isinstance(result, str) else "scored"] += 1
+    return counts
