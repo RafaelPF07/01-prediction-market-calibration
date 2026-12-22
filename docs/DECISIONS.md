@@ -56,12 +56,28 @@ seconds and floats.
 Decision: parsers convert everything to int Unix seconds (UTC) and float prices.
 Consequences: horizon arithmetic is integer subtraction. Display code converts to datetime.
 
-## ADR-005: (to decide in M3) which price is the forecast
+## ADR-005: the forecast is the mid price, 24 hours and 7 days before the scheduled end
 
-Status: proposed
-Options: mid at horizon; last trade at horizon; Kalshi candle trade close vs bid/ask close;
-Polymarket price history (which the docs do not define precisely as mid or last).
-Decide with data from M2 and write the reasoning here.
+Date: 2026-12-22 (written and committed before any score was computed on the study sample)
+Status: accepted. Decided by Claude in Rafael's absence; Rafael should confirm or change it.
+Context: each market needs one price to score. The options were the mid, the last trade, or
+either one with a fallback, at some horizon before the end.
+Decision:
+- Kalshi: mid of the hourly YES bid and ask closes (`kalshi_candle_mid`), only when the spread
+  is 10 cents or less.
+- Polymarket: the Data API v2 hourly series (`poly_data_prices_history`), the only history the
+  venue publishes. The docs say "observed price" and do not define it. It sits on half ticks
+  (0.945, 0.475) on a one-cent grid, which only a midpoint does, so it is probably a mid.
+- Horizons: 24 h is the primary one, 168 h (7 days) the second.
+- An as-of lookup with a 6-hour staleness limit; no fallback to another price source.
+Reasons: a quote says what the market thinks at that moment, while the last trade can be hours
+old and jumps between bid and ask. It is also the closest like-for-like with Polymarket's
+series. 24 h is short enough to have a live price for most markets and long enough that the
+result is not known; 7 days asks the harder question.
+Alternatives: last trade at the horizon (kept as the robustness check, not the headline);
+mid-then-last fallback (mixes two definitions in one number).
+Consequences: Kalshi markets with a wide or empty book are excluded and counted. No equivalent
+spread filter is possible on Polymarket because it publishes no historical bid and ask.
 
 ## ADR-006: backfill closed Polymarket markets newest-first
 
@@ -87,6 +103,11 @@ Consequences: resolved-market sample is now biased toward recent markets, which 
 toward categories/venues currently popular on Polymarket. State this as a limitation in
 WRITEUP.md. If deeper history is ever needed, the CLOB `/prices-history` endpoint (different
 from Data API v2) might retain more depth per market — unverified, would need its own check.
+
+Correction, 2026-12-22: the "not very far" conclusion is wrong, see ADR-011. The request asked
+for hourly buckets, which are kept for about 90 days. Three-hour buckets are kept permanently:
+`bucket_seconds=10800` returned data for the November 2025 New York mayoral market. The CLOB
+`/prices-history` endpoint mentioned above now answers HTTP 410 (retired).
 
 ## ADR-007: Kalshi candle window is market lifetime, not a fixed lookback
 
@@ -178,3 +199,84 @@ matcher -- exactly why CLAUDE.md requires human confirmation before any gap is c
 scope to try to close with more regex. Next session: confirm/reject the Fed pairs and the
 rest of the current 105 candidates, and consider adding a small direction-keyword or
 entity-keyword check only if false positives from this specific pattern keep recurring.
+
+## ADR-010: score a random sample, not the newest settled markets
+
+Date: 2026-12-22
+Status: accepted (Claude's decision, for Rafael to review)
+Context: the October backfill took the newest 350 settled markets per venue. 300 of the 350
+Kalshi rows were combinatorial parlays (`KXMVECROSSCATEGORY`) that lived for minutes, all from
+one afternoon. No conclusion about "Kalshi" follows from that sample.
+Decision: `pmcal build-sample` draws the study sample in four steps.
+1. Six random days between 2026-11-01 and 2026-12-19 (seed 20261222): 6, 13, 14 November and
+   1, 2, 4 December.
+2. A full list of each day: every non-combo market Kalshi settled that day, every closed
+   Polymarket market with its scheduled end that day.
+3. Keep markets that have a yes/no result, traded at least once, had been open for an hour at the
+   cutoff and had not resolved by then.
+4. Per venue, panel and category, draw up to 100 events at random, then up to 2 markets each.
+   The 24h panel and the 168h panel are drawn separately.
+Alternatives: newest N (above); top N by volume (busy markets are the best calibrated ones);
+every eligible market (tens of thousands of price downloads, and sport would swamp the rest).
+Consequences: categories have equal event quotas, so the pooled score describes "an even mix of
+categories", not the average dollar traded. Always read it next to the per-category table. Six
+days is few: anything shared by a whole day (one market crash) is not captured by the intervals.
+Polymarket markets between two named teams have no YES side and are left out, so its sports
+sample is props, soccer "will X win" and totals rather than US moneylines.
+The October data stays in the database but is not scored in the study.
+
+## ADR-011: drop the final row of Polymarket's price history (it contains the answer)
+
+Date: 2026-12-22
+Status: accepted
+Context: Data API v2 ends each response with a row whose `resolution_seconds` is 0. For a
+resolved market that row holds the FINAL price, whatever end time was requested. Example: House
+control 2026 (market 562802), requested up to ten days before the result: 0.915, 0.915, 1.0.
+Decision: `parse_prices_history` discards rows with `resolution_seconds == 0`; a test covers it.
+Hourly rows are stamped with the START of their bucket and carry the price at that moment
+(checked against one-minute data on three live markets), so they do not look ahead.
+Consequences: without this, any window ending at the horizon would score a perfect forecast.
+The October rows were fetched with the window ending at the close, so their 24h scores did not
+use it, but they are excluded anyway (ADR-010).
+
+## ADR-012: count the horizon back from the SCHEDULED end
+
+Date: 2026-12-22
+Status: accepted (Claude's decision, for Rafael to review)
+Context: "Will X happen by 31 December?" closes early only if X happens. Counting back from the
+actual close therefore looks at YES markets one day before the event and at NO markets one day
+before the deadline. The outcome decides which price is read, which makes a perfectly calibrated
+market look as if it underprices YES.
+Decision: reference time = Kalshi `expected_expiration_time`, Polymarket `endDate`. A market
+already closed at the cutoff is excluded; that is known at the cutoff, so it leaks nothing.
+Alternatives: actual close (biased as above); excluding all early-closing markets (conditions on
+the outcome).
+Consequences: markets that wait for paperwork long after the event (certified vote counts) mostly
+drop out as "resolved before cutoff". Assumes the venues do not edit the scheduled time after the
+fact, which cannot be checked from here.
+
+## ADR-013: what counts as one independent observation
+
+Date: 2026-12-22
+Status: accepted (Claude's decision, for Rafael to review)
+Context: one basketball game is several Kalshi events (winner, total, spread) and several
+Polymarket events.
+Decision: bootstrap clusters are events, and for sports the whole game (Kalshi ticker without the
+series prefix; Polymarket slug up to the date). Headline intervals use 2,000 cluster resamples.
+Primary inclusion rule: traded at least once. Robustness: lifetime volume of at least 1,000
+(contracts on Kalshi, dollars on Polymarket, so the two filters are not the same size).
+Consequences: same-day weather in two cities, or two coins in one hour, still count as separate.
+A second, harsher clustering by category and day is reported as a check.
+
+## ADR-014: Claude wrote the core modules
+
+Date: 2026-12-22
+Status: accepted
+Context: CLAUDE.md section 3.1 says Rafael writes `src/pmcal/core/` so that they can explain it.
+On 2026-12-22 Rafael was asked who should write the core and chose "Write it all, plus study
+notes".
+Decision: Claude may write and change core code. Rafael wrote the taker case of `kalshi_fee`;
+Claude wrote the rest of the core in October and December 2026. README and LOG say so.
+Consequences: the definition-of-done line "implemented by Rafael" is not met and stays unticked.
+`docs/STUDY_NOTES.md` explains each function and lists exercises to re-implement them from memory
+against the existing tests. Until that is done, do not claim to have written the core.
