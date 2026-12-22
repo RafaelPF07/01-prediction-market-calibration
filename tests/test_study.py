@@ -98,6 +98,29 @@ def test_volume_filter_and_one_per_event(store: Store) -> None:
     assert len(f) == 30 and counts["dropped_same_event"] == 30
 
 
+def test_two_sided_specs(store: Store) -> None:
+    """K000 has no bid at the cutoff but had one an hour earlier; K001 never had one."""
+    _fill(store)
+    cut = REF - 24 * H
+    points = []
+    for market, ts, bid, ask in [
+        ("K000", cut - H, 0.03, 0.05),
+        ("K000", cut, 0.0, 0.02),
+        ("K001", cut, 0.0, 0.02),
+    ]:
+        for side, price in (("bid", bid), ("ask", ask)):
+            points.append(
+                PricePoint(Venue.KALSHI, market, ts, price, f"kalshi_candle_{side}_close")
+            )
+    store.upsert_price_history(points)
+    hist = store.study_history("24h")
+    f, counts = study.scored_markets(hist, "kalshi", study.Spec("d", "24h", 24, two_sided="drop"))
+    assert len(f) == 58 and counts["one_sided_quote"] == 2
+    f, counts = study.scored_markets(hist, "kalshi", study.Spec("o", "24h", 24, two_sided="older"))
+    assert counts["scored"] == len(f) == 59 and counts["stale_price"] == 1
+    assert f.set_index("market_id")["p"]["K000"] == 0.04  # the older quote
+
+
 def test_fee_per_contract() -> None:
     assert study.fee_per_contract("kalshi", 0.5, {"multiplier": 1.0}) == pytest.approx(0.0175)
     assert study.fee_per_contract("kalshi", 0.5, {"multiplier": 0.0}) == 0.0

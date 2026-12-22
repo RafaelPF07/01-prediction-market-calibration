@@ -41,6 +41,9 @@ class Spec:
     one_per_event: bool = False
     max_spread: float = 0.10
     carry_quotes: bool = False  # Kalshi: use the quote still standing, however old
+    # Kalshi: "drop" markets whose forecast has no bid or no ask, or skip such quotes and take
+    # an "older" two-sided one if there is one within the staleness limit
+    two_sided: str | None = None
 
 
 PRIMARY = Spec("24h", "24h", 24)
@@ -61,6 +64,11 @@ SPECS = (
     Spec("168h, standing quote", "168h", 168, carry_quotes=True),
     Spec("24h, any spread", "24h", 24, max_spread=1.0),
     Spec("168h, any spread", "168h", 168, max_spread=1.0),
+    # Added after an outside check of the results (ADR-018).
+    Spec("24h, two-sided quote", "24h", 24, two_sided="drop"),
+    Spec("168h, two-sided quote", "168h", 168, two_sided="drop"),
+    Spec("24h, two-sided or older", "24h", 24, two_sided="older"),
+    Spec("168h, two-sided or older", "168h", 168, two_sided="older"),
 )
 
 
@@ -84,6 +92,21 @@ def fee_per_contract(
     )
 
 
+def _with_unquoted(kept: pd.DataFrame, hist: pd.DataFrame) -> pd.DataFrame:
+    """Add one empty row for each market that lost all its rows, so it is still counted."""
+    rest = hist[~hist["market_id"].isin(kept["market_id"])].drop_duplicates("market_id")
+    return pd.concat([kept, rest.assign(source=None, price=np.nan)], ignore_index=True)
+
+
+def _two_sided_rows(hist: pd.DataFrame) -> pd.DataFrame:
+    """Kalshi candles that had both a bid and an ask."""
+    empty = ((hist["source"] == "kalshi_candle_bid_close") & (hist["price"] <= 0)) | (
+        (hist["source"] == KALSHI_ASK) & (hist["price"] >= 1)
+    )
+    bad = pd.MultiIndex.from_frame(hist.loc[empty, ["market_id", "ts"]])
+    return hist[~pd.MultiIndex.from_frame(hist[["market_id", "ts"]]).isin(bad)]
+
+
 def scored_markets(
     history: pd.DataFrame, venue: str, spec: Spec
 ) -> tuple[pd.DataFrame, dict[str, int]]:
@@ -94,11 +117,10 @@ def scored_markets(
     source = spec.kalshi_source if venue == "kalshi" else POLY_SOURCE
     staleness: int | None = 6 * HOUR
     if spec.carry_quotes and venue == "kalshi":
-        # keep one row for markets without any quote, so they are still counted
-        newest = cal.quote_in_force(hist, spec.horizon_h * HOUR)
-        rest = hist[~hist["market_id"].isin(newest["market_id"])].drop_duplicates("market_id")
-        hist = pd.concat([newest, rest.assign(source=None, price=np.nan)], ignore_index=True)
+        hist = _with_unquoted(cal.quote_in_force(hist, spec.horizon_h * HOUR), hist)
         staleness = None
+    if spec.two_sided == "older" and venue == "kalshi":
+        hist = _with_unquoted(_two_sided_rows(hist), hist)
     limits = {"max_staleness_seconds": staleness}
     counts = {
         "sampled": sampled,
@@ -109,6 +131,10 @@ def scored_markets(
     }
     prices = cal.quote_mid_history(hist, spec.max_spread) if source == cal.KALSHI_MID else hist
     f = cal.forecasts_at_horizon(prices, spec.horizon_h * HOUR, source, **limits)
+    if spec.two_sided == "drop" and venue == "kalshi":
+        f = f[~f["market_id"].isin(cal.one_sided_at_cutoff(prices, spec.horizon_h * HOUR))]
+        counts["one_sided_quote"] = counts["scored"] - len(f)
+        counts["scored"] = len(f)
     if spec.one_per_event:  # first by market id: arbitrary but fixed
         f = f.sort_values("market_id").drop_duplicates("event_id")
         counts["dropped_same_event"] = counts["scored"] - len(f)
@@ -248,12 +274,15 @@ def venue_gap(
 
 def paired_table(
     store: Store, horizon_h: int, n_boot: int
-) -> tuple[pd.DataFrame, dict[str, Any] | None]:
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
     """Same event on both venues, both prices read at the same moment.
 
     Uses confirmed matches where both markets have resolved. The reference time is Polymarket's
     scheduled end (kick-off, or election day). Kalshi's is no use here: its election markets are
     formally scheduled to end when the winner is sworn in, months later.
+
+    Returns one row per pair and two summaries: all pairs, and only those whose Kalshi quote had
+    both a bid and an ask (Polymarket does not publish that).
     """
     rows = []
     sql = """
@@ -298,23 +327,39 @@ def paired_table(
                 "event": r["kalshi_event"],
                 "p_kalshi": pk,
                 "p_polymarket": pp,
+                "one_sided": bool(
+                    cal.price_at_horizon(mids["ts"], mids["one_sided"].to_numpy(float), cutoff, 0)
+                ),
                 "y_kalshi": int(r["yk"]),
                 "y_polymarket": int(r["yp"]),
             }
         )
     table = pd.DataFrame(rows)
     if table.empty:
-        return table, None
+        return table, []
+    excluded = {"confirmed_and_resolved": len(confirmed), **dropped}
+    two_sided = table[~table["one_sided"]]
+    summaries = [{"quotes": "all", **_paired_summary(table, horizon_h, excluded, n_boot)}]
+    if len(two_sided):
+        excluded["one_sided_quote"] = len(table) - len(two_sided)
+        summaries.append(
+            {"quotes": "two-sided", **_paired_summary(two_sided, horizon_h, excluded, n_boot)}
+        )
+    return table, summaries
+
+
+def _paired_summary(
+    table: pd.DataFrame, horizon_h: int, excluded: dict[str, int], n_boot: int
+) -> dict[str, Any]:
     same = table[table["y_kalshi"] == table["y_polymarket"]]
     pk_arr, pp_arr = same["p_kalshi"].to_numpy(float), same["p_polymarket"].to_numpy(float)
     y = same["y_kalshi"].to_numpy(float)
     diff, lo, hi = cal.paired_brier_difference(
         pk_arr, pp_arr, y, groups=same["event"].astype(str).tolist(), n_boot=n_boot
     )
-    return table, {
+    return {
         "horizon_h": horizon_h,
-        "confirmed_and_resolved": len(confirmed),
-        **dropped,
+        **excluded,
         "pairs": len(same),
         "events": same["event"].nunique(),
         "outcome_disagreements": len(table) - len(same),
@@ -373,10 +418,10 @@ def run_study(store: Store, out: Path, n_boot: int = 2000) -> dict[str, Any]:
             _figures(kept, spec, out, n_boot)
     paired = []
     for h in (24, 168):
-        table, summary = paired_table(store, h, n_boot)
-        if summary is not None:
+        table, summaries = paired_table(store, h, n_boot)
+        if summaries:
             table.to_csv(out / f"paired_{h}h.csv", index=False)
-            paired.append(summary)
+            paired += summaries
     tables = {
         "scores": scores,
         "exclusions": exclusions,
