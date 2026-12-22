@@ -223,3 +223,32 @@ def test_opposite_direction_is_flagged() -> None:
     a = Market(Venue.KALSHI, "k", "Will the Fed hike rates by 25bps?", rules_text="r")
     b = Market(Venue.POLYMARKET, "p", "Will the Fed cut rates by 25bps?", rules_text="r")
     assert "opposite_direction" in mt.settlement_flags(a, b)
+
+
+def test_same_team_on_another_day_is_another_game() -> None:
+    """Kalshi soccer titles are just "Chelsea wins"; the fixture date is only in the rules, and
+    a team can play twice inside the 3-day close-time window over Christmas."""
+    rules = (
+        "If Chelsea wins the Chelsea vs Aston Villa professional EPL soccer game originally "
+        "scheduled for Dec 21, 2026 after 90 minutes plus stoppage time, then the market "
+        "resolves to Yes."
+    )
+    k_mkt = Market(Venue.KALSHI, "k", "Chelsea wins", yes_label="Chelsea", rules_text=rules)
+    day = Market(Venue.POLYMARKET, "p", "Will Chelsea FC win on 2026-12-21?", rules_text="r")
+    other = Market(Venue.POLYMARKET, "q", "Will Chelsea FC win on 2026-12-24?", rules_text="r")
+    fk = mt.extract_features(k_mkt)
+    assert mt.similarity(fk, mt.extract_features(day)) >= 0.75
+    assert mt.similarity(fk, mt.extract_features(other)) < 0.5
+    assert "date_mismatch" in mt.settlement_flags(k_mkt, other)
+
+
+def test_date_extraction() -> None:
+    text = "on 2026-12-26, Jan 5, 2027, December 8-9, 2026 and September 1st 2026"
+    f = mt.extract_features(Market(Venue.KALSHI, "k", text))
+    assert f.question_dates == ("2026-12-26", "2027-01-05", "2026-12-09", "2026-09-01")
+
+
+def test_deadline_wording_one_day_apart_is_not_a_conflict() -> None:
+    a = Market(Venue.KALSHI, "k", "Will X happen before Jan 1, 2027?")
+    b = Market(Venue.POLYMARKET, "p", "Will X happen by December 31, 2026?")
+    assert "date_mismatch" not in mt.settlement_flags(a, b)

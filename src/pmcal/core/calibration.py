@@ -163,6 +163,28 @@ def murphy_decomposition(
     )
 
 
+def reliability_under_perfect_calibration(
+    p: Sequence[float] | FloatArray, n_bins: int = 10, *, n_sim: int = 2000, seed: int = 0
+) -> tuple[float, float]:
+    """(mean, 95th percentile) of REL if every price were exactly right.
+
+    REL can never be negative, so luck alone makes it positive. This draws fake outcomes
+    y_i ~ Bernoulli(p_i) and measures the REL they give: a measured REL below the 95th
+    percentile is what a perfectly calibrated market would show. Outcomes are drawn
+    independently, so with correlated markets the true threshold is higher.
+    """
+    p_arr = _as_float_array(p)
+    rng = np.random.default_rng(seed)
+    idx = _assign_bins(p_arr, _bin_edges(p_arr, n_bins, "uniform"))
+    y_sim = (rng.uniform(size=(n_sim, len(p_arr))) < p_arr).astype(np.float64)
+    rel = np.zeros(n_sim)
+    for b in np.unique(idx):
+        mask = idx == b
+        gap = p_arr[mask].mean() - y_sim[:, mask].mean(axis=1)
+        rel += mask.sum() * gap**2 / len(p_arr)
+    return float(rel.mean()), float(np.quantile(rel, 0.95))
+
+
 def bootstrap_ci(
     metric: Callable[[FloatArray, FloatArray], float],
     p: Sequence[float] | FloatArray,

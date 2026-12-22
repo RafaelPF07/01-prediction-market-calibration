@@ -14,10 +14,12 @@ Things that make two similar-looking contracts different (each should become a f
 
 from __future__ import annotations
 
+import calendar
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import date
 
 from rapidfuzz import fuzz
 
@@ -146,7 +148,8 @@ class MatchFeatures:
 
     normalised_text: str
     numbers: tuple[float, ...] = ()
-    dates: tuple[str, ...] = ()  # ISO dates found in text
+    dates: tuple[str, ...] = ()  # ISO dates found in question + rules
+    question_dates: tuple[str, ...] = ()  # ISO dates found in the question itself
     entities: frozenset[str] = field(default_factory=frozenset)  # names, lowercased
     subject: frozenset[str] = field(default_factory=frozenset)  # names in the outcome label
     direction: str | None = None  # "up", "down", "hold" or None
@@ -187,6 +190,42 @@ def _extract_comparator(normalised_text: str) -> str | None:
     if re.search(_EQ_WORDS, normalised_text):
         return "="
     return None
+
+
+_MONTHS = tuple(calendar.month_name[1:])
+_WRITTEN_DATE = re.compile(
+    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? "
+    r"(?:\d{1,2}\s*[-\u2013]\s*)?(\d{1,2})(?:st|nd|rd|th)?,? (\d{4})\b"
+)
+
+
+def _extract_dates(text: str) -> tuple[str, ...]:
+    """Full dates as ISO strings: "2026-12-26", "Dec 26, 2026", "December 8-9, 2026" (last day)."""
+    found = re.findall(r"\d{4}-\d{2}-\d{2}", text)
+    for month, day, year in _WRITTEN_DATE.findall(text.lower()):
+        number = next(i for i, name in enumerate(_MONTHS, 1) if name.lower().startswith(month))
+        found.append(f"{year}-{number:02d}-{int(day):02d}")
+    return tuple(found)
+
+
+def _days_apart(a: str, b: str) -> int:
+    try:
+        return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+    except ValueError:  # "2026-13-45" is a number that looks like a date
+        return 0
+
+
+def _date_conflict(a: MatchFeatures, b: MatchFeatures) -> bool:
+    """One question names a day and the other market only mentions other days.
+
+    One day of slack: "by December 31" and "before January 1" are the same deadline, and US
+    evening games fall on the next day in UTC.
+    """
+    for x, y in ((a, b), (b, a)):
+        apart = [_days_apart(d, e) > 1 for d in x.question_dates for e in y.dates]
+        if apart and all(apart):
+            return True
+    return False
 
 
 def _extract_direction(normalised_text: str) -> str | None:
@@ -247,7 +286,7 @@ def extract_features(market: Market) -> MatchFeatures:
     negated = bool(re.search(r"\bnot\b|n't\b", market.question.lower()))
     normalised = normalise_question(market.question)
     numbers = tuple(float(n) for n in re.findall(r"\d+(?:\.\d+)?", normalised))
-    dates = tuple(re.findall(r"\d{4}-\d{2}-\d{2}", raw))
+    dates = _extract_dates(raw)
     comparator = _extract_comparator(normalise_question(raw))
     # Kalshi often keeps the thing being bet on in the outcome label ("Who will recognize
     # Palestine?" + "Italy"), so the label's names are the subject of the market.
@@ -257,6 +296,7 @@ def extract_features(market: Market) -> MatchFeatures:
         normalised_text=normalised,
         numbers=numbers,
         dates=dates,
+        question_dates=_extract_dates(market.question),
         entities=_extract_entities(market.question) | subject,
         subject=subject,
         direction=_extract_direction(normalised),
@@ -301,6 +341,8 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
     if a.direction and b.direction and a.direction != b.direction:
         score *= 0.3
     if _entity_conflict(a, b):
+        score *= 0.3
+    if _date_conflict(a, b):
         score *= 0.3
 
     # Many markets share the same "Will X happen by <date>?" template and the same
@@ -352,6 +394,8 @@ def settlement_flags(kalshi: Market, poly: Market) -> list[str]:
         flags.append("direction_inverted")
     if fk.direction and fp.direction and fk.direction != fp.direction:
         flags.append("opposite_direction")
+    if _date_conflict(fk, fp):
+        flags.append("date_mismatch")
     if _entity_conflict(fk, fp):
         flags.append("entity_mismatch")
     if not kalshi.rules_text or not poly.rules_text:
