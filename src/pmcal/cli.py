@@ -370,6 +370,7 @@ def study(
 def match(
     min_score: float = typer.Option(0.75),
     settled: bool = typer.Option(False, help="Pair resolved markets instead of open ones."),
+    fresh: bool = typer.Option(False, help="First delete candidates nobody has reviewed."),
     close_gap_days: int = typer.Option(3, help="Largest difference in close time to consider."),
 ) -> None:
     """Propose Kalshi <-> Polymarket pairs using core.matching. Review them by hand after."""
@@ -387,6 +388,8 @@ def match(
         except NotImplementedError as exc:
             _core_missing(exc)
             return
+        if fresh:
+            typer.echo(f"{store.clear_candidates()} old unreviewed candidates removed")
         store.upsert_matches(cands)
         for c in cands[:50]:
             typer.echo(f"{c.score:.2f}  {c.kalshi_id:30s} {c.polymarket_id:12s} {c.flags}")

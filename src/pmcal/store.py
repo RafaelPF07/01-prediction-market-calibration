@@ -426,6 +426,11 @@ class Store:
             )
         return len(rows)
 
+    def clear_candidates(self) -> int:
+        """Forget unreviewed proposals, so a rerun does not leave an older matcher's output."""
+        with self.tx() as c:
+            return c.execute("DELETE FROM matches WHERE status='candidate'").rowcount
+
     def set_match_status(
         self, kalshi_id: str, polymarket_id: str, status: str, notes: str | None = None
     ) -> bool:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import calendar
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ _ABBREVIATIONS = {
     "uk": "united kingdom",
     "democrat": "democratic",
     "democrats": "democratic",
+    "democratics": "democratic",
+    "governorship": "governor",
     "republicans": "republican",
     "winner": "win",
     "wins": "win",
@@ -114,7 +117,11 @@ _DIRECTION_TOKENS = frozenset(
     {"hike", "raise", "increase", "cut", "decrease", "lower", "reduce", "maintains", "hold"}
 )
 
-_CLUB_AFFIXES = frozenset({"fc", "afc", "cf", "sc", "ac", "cd", "club", "city", "united"})
+# Capitalised words that name nothing. "City" and "United" are NOT here: they are the whole
+# difference between the two Manchester clubs.
+_NOT_NAMES = frozenset(
+    {"fc", "afc", "cf", "sc", "ac", "cd", "club", "party", "both", "teams", "team", "score", "win"}
+)
 
 # Names where a mismatch settles the question: two markets that each name a different one of
 # these are about different things, whatever else they share. Multi-word names stay together.
@@ -152,7 +159,9 @@ class MatchFeatures:
     question_dates: tuple[str, ...] = ()  # ISO dates found in the question itself
     entities: frozenset[str] = field(default_factory=frozenset)  # names, lowercased
     subject: frozenset[str] = field(default_factory=frozenset)  # names in the outcome label
+    label_only: frozenset[str] = field(default_factory=frozenset)  # in the label, not the question
     direction: str | None = None  # "up", "down", "hold" or None
+    question_comparator: str | None = None  # same, but only if the question itself says it
     comparator: str | None = None  # ">", ">=", "<", "<=", "=" or None
     negated: bool = False
 
@@ -163,7 +172,8 @@ def normalise_question(text: str) -> str:
     Examples to make pass: "Fed cuts rates in Dec?" and "Will the Federal Reserve cut rates
     in December?" should normalise to strings that share most tokens.
     """
-    out = text.lower()
+    plain = unicodedata.normalize("NFKD", text)  # "Atl\u00e9tico" -> "Atletico"
+    out = "".join(ch for ch in plain if not unicodedata.combining(ch)).lower()
     # The Fed moves in 25bp steps: ">25bps" (Kalshi) and "50+ bps" (Polymarket) are one bracket.
     out = re.sub(r">\s*25\s*(?=bps)", "50 ", out)
     # Kalshi words the hold bracket as "Hike rates by 0bps".
@@ -243,22 +253,21 @@ def _extract_entities(text: str) -> frozenset[str]:
     """Names in `text`: known places and parties, plus every other capitalised word.
 
     Capital letters are a cheap proper-noun detector and need the original text, before
-    normalise_question() lowercases it. Template words ("Will"), months, club affixes ("FC")
+    normalise_question() lowercases it. Template words ("Will"), months, club prefixes ("FC")
     and Kalshi's capitalised verbs ("Cut") are removed.
     """
     normalised = normalise_question(text)
     names = set(_KNOWN_RE.findall(normalised))
     inside_known = {word for name in names for word in name.split()}
-    for word in re.findall(r"\b[A-Z][\w.'-]*", text):
+    for word in re.findall(r"\b[^\W\d_a-z][\w.'-]*", text):
         for token in normalise_question(word).split():
             if (
                 len(token) > 1
                 and not token.isdigit()
                 and token not in _TEMPLATE_WORDS
                 and token not in _DIRECTION_TOKENS
-                and token not in _CLUB_AFFIXES
+                and token not in _NOT_NAMES
                 and token not in inside_known
-                and token != "win"
             ):
                 names.add(token)
     return frozenset(names)
@@ -292,14 +301,17 @@ def extract_features(market: Market) -> MatchFeatures:
     # Palestine?" + "Italy"), so the label's names are the subject of the market.
     label = market.yes_label or ""
     subject = _extract_entities(label) if label.lower() not in {"yes", "no"} else frozenset()
+    question_names = _extract_entities(market.question)
     return MatchFeatures(
         normalised_text=normalised,
         numbers=numbers,
         dates=dates,
         question_dates=_extract_dates(market.question),
-        entities=_extract_entities(market.question) | subject,
+        entities=question_names | subject,
         subject=subject,
+        label_only=subject - question_names,
         direction=_extract_direction(normalised),
+        question_comparator=_extract_comparator(normalised),
         comparator=comparator,
         negated=negated,
     )
@@ -315,16 +327,24 @@ def _content_tokens(normalised_text: str) -> set[str]:
     }
 
 
+def _subject_conflict(a: MatchFeatures, b: MatchFeatures) -> bool:
+    """a's outcome label names something that b never mentions.
+
+    Not applied when a's question already names every place and party in b: Kalshi labels
+    "Will Democrats win the Senate race in Texas?" with the candidate, which Polymarket omits.
+    """
+    if not a.subject or not b.entities or a.subject & b.entities:
+        return False
+    known_b = b.entities & _KNOWN_SET
+    return not (known_b and known_b <= a.entities)
+
+
 def _entity_conflict(a: MatchFeatures, b: MatchFeatures) -> bool:
     """True if the names in the two markets show they are about different things."""
-    if a.entities and b.entities and not a.entities & b.entities:
+    only_a, only_b = a.entities - b.entities, b.entities - a.entities
+    if only_a - a.label_only and only_b - b.label_only:  # each question has a name the other lacks
         return True
-    known_a, known_b = a.entities & _KNOWN_SET, b.entities & _KNOWN_SET
-    if known_a - known_b and known_b - known_a:  # each names a place the other does not
-        return True
-    if a.subject and b.entities and not a.subject & b.entities:
-        return True
-    return bool(b.subject and a.entities and not b.subject & a.entities)
+    return _subject_conflict(a, b) or _subject_conflict(b, a)
 
 
 def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
@@ -333,7 +353,13 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
     score = fuzz.token_set_ratio(a.normalised_text, b.normalised_text) / 100
     if a.numbers and b.numbers and set(a.numbers) != set(b.numbers):
         score *= 0.3
-    if a.comparator and b.comparator and a.comparator != b.comparator:
+    # Rule texts explain other brackets too ("a hike of more than 25bps resolves ..."), so only
+    # comparators in the questions count against a pair; the rules version is just a flag.
+    if (
+        a.question_comparator
+        and b.question_comparator
+        and a.question_comparator != b.question_comparator
+    ):
         score *= 0.5
     if a.negated != b.negated:
         score *= 0.5
@@ -342,6 +368,8 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
         score *= 0.3
     if _entity_conflict(a, b):
         score *= 0.3
+    if bool(a.entities) != bool(b.entities):  # "Both Teams To Score" could be any game
+        score *= 0.5
     if _date_conflict(a, b):
         score *= 0.3
 
@@ -353,9 +381,13 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
     # in the non-template content words too.
     content_a, content_b = _content_tokens(a.normalised_text), _content_tokens(b.normalised_text)
     if content_a and content_b:
-        overlap = len(content_a & content_b) / min(len(content_a), len(content_b))
-        if overlap < 0.2:
+        shared = len(content_a & content_b)
+        if shared / min(len(content_a), len(content_b)) < 0.2:
             score *= 0.3
+        # token_set_ratio gives 1.0 when one text contains the other, so "Virginia wins" (a
+        # football game) matched "Will Person A win the Virginia Senate race" perfectly.
+        elif shared / max(len(content_a), len(content_b)) < 0.5:
+            score *= 0.5
         # Sharing only a name is not enough either: "Trump sue Wolff" vs "Trump resign".
         names = {word for name in a.entities | b.entities for word in name.split()}
         rest_a, rest_b = content_a - names, content_b - names

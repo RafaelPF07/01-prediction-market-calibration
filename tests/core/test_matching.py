@@ -205,11 +205,11 @@ def test_real_false_matches_now_score_low(kq: str, label: str, pq: str) -> None:
 
 
 def test_team_label_picks_the_right_side_of_a_game() -> None:
-    q = "Arsenal vs Chelsea Winner?"
-    assert _pair(q, "Arsenal", "Will Arsenal FC win on 2026-12-26?") > _pair(
-        q, "Chelsea", "Will Arsenal FC win on 2026-12-26?"
+    q = "{} wins"
+    assert _pair(q.format("Arsenal"), "Arsenal", "Will Arsenal FC win on 2026-12-26?") > _pair(
+        q.format("Chelsea"), "Chelsea", "Will Arsenal FC win on 2026-12-26?"
     )
-    assert _pair(q, "Chelsea", "Will Arsenal FC win on 2026-12-26?") < 0.5
+    assert _pair(q.format("Chelsea"), "Chelsea", "Will Arsenal FC win on 2026-12-26?") < 0.5
 
 
 def test_boilerplate_not_in_rules_is_not_negation() -> None:
@@ -252,3 +252,81 @@ def test_deadline_wording_one_day_apart_is_not_a_conflict() -> None:
     a = Market(Venue.KALSHI, "k", "Will X happen before Jan 1, 2027?")
     b = Market(Venue.POLYMARKET, "p", "Will X happen by December 31, 2026?")
     assert "date_mismatch" not in mt.settlement_flags(a, b)
+
+
+@pytest.mark.parametrize(
+    ("kq", "label", "pq", "same"),
+    [
+        # Kalshi labels a party market with the candidate's name
+        (
+            "Will Democratics win the Senate race in Texas?",
+            "James Talarico",
+            "Will the Democrats win the Texas Senate race in 2026?",
+            True,
+        ),
+        (
+            "Will Democratics win the Senate race in Texas?",
+            "James Talarico",
+            "Will the Republicans win the Texas Senate race in 2026?",
+            False,
+        ),
+        (
+            "Will the Republican party win the governorship in Texas",
+            "Greg Abbott",
+            "Will the Republicans win the Texas governor race in 2026?",
+            True,
+        ),
+        (
+            "Will Democrats win the House in 2026?",
+            "Democratic Party",
+            "Will the Democrats win the Arizona governor race in 2026?",
+            False,
+        ),
+        (
+            "Manchester City wins",
+            "Manchester City",
+            "Will Manchester United FC win on 2026-12-08?",
+            False,
+        ),
+        (
+            "Real Madrid wins",
+            "Real Madrid",
+            "Will Club Atl\u00e9tico de Madrid win on 2026-12-02?",
+            False,
+        ),
+        (
+            "Real Sociedad wins",
+            "Real Sociedad",
+            "Will Real Sociedad de F\u00fatbol win on 2026-12-02?",
+            True,
+        ),
+        ("Virginia wins", "Virginia", "Will Person A win the Virginia Senate race in 2026?", False),
+        (
+            "Both Teams To Score",
+            "Both Teams To Score",
+            "SD Huesca vs. Girona FC: Both Teams to Score",
+            False,
+        ),
+    ],
+)
+def test_real_pairs_from_december(kq: str, label: str, pq: str, same: bool) -> None:
+    score = _pair(kq, label, pq)
+    assert score >= 0.75 if same else score < 0.75
+
+
+def test_comparators_quoted_in_rules_do_not_break_a_pair() -> None:
+    """Kalshi's Fed rules quote the other brackets, Polymarket's do not."""
+    k_mkt = Market(
+        Venue.KALSHI,
+        "k",
+        _K_FED.format("Hike rates by 25bps"),
+        yes_label="Hike 25bps",
+        rules_text="a 50-basis-point hike resolves Hike more than 25 bps to Yes",
+    )
+    p_mkt = Market(
+        Venue.POLYMARKET,
+        "p",
+        _P_FED.format("increase interest rates by 25 bps"),
+        rules_text="Changes of 25 bps or lower are rounded up.",
+    )
+    assert mt.similarity(mt.extract_features(k_mkt), mt.extract_features(p_mkt)) >= 0.75
