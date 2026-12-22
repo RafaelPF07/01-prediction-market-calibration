@@ -180,7 +180,9 @@ def overview(
         left.vlines(x, ci[venue]["lo"], ci[venue]["hi"], color=colour, alpha=0.5)
         label = f"{venue.capitalize()} (n={int(df['n'].sum())})"
         left.scatter(x, df["observed_freq"], color=colour, marker=marker, label=label, zorder=3)
-    left.set(xlim=(0, 1.02), ylim=(-0.02, 1.03), xlabel="Market price", ylabel="How often YES happened")
+    left.set(
+        xlim=(0, 1.02), ylim=(-0.02, 1.03), xlabel="Market price", ylabel="How often YES happened"
+    )
     left.set_title("Same contracts: the venues are calibrated alike", loc="left", fontsize=11)
     left.legend(loc="upper left", frameon=False)
     left.grid(alpha=0.3)
