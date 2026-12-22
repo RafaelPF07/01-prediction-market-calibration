@@ -30,5 +30,6 @@ def test_export_then_import_review(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         assert result.exit_code == 0, result.output
     with Store(tmp_path / "b.sqlite") as store:
         (match,) = store.get_matches("confirmed")
-    assert (match.kalshi_id, match.polymarket_id, match.notes) == ("K", "7", "same bet")
+        assert store.frame("SELECT notes FROM matches")["notes"].tolist() == ["same bet"]
+    assert (match.kalshi_id, match.polymarket_id) == ("K", "7")
     assert match.flags == ["close_gap>24h"]

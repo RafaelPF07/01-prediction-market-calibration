@@ -2265,6 +2265,10 @@
  "paired": [
   {
    "horizon_h": 24,
+   "confirmed_and_resolved": 634,
+   "second_match": 19,
+   "resolved_early": 1,
+   "no_price": 23,
    "pairs": 591,
    "events": 343,
    "outcome_disagreements": 0,
@@ -2277,6 +2281,10 @@
   },
   {
    "horizon_h": 168,
+   "confirmed_and_resolved": 634,
+   "second_match": 19,
+   "resolved_early": 0,
+   "no_price": 25,
    "pairs": 590,
    "events": 342,
    "outcome_disagreements": 0,

@@ -269,9 +269,13 @@ def paired_table(
         ORDER BY m.kalshi_id, m.score DESC
     """
     # A few Kalshi markets match two Polymarket ones; keep the closest so none counts twice.
-    for _, r in store.frame(sql).drop_duplicates("kalshi_id").iterrows():
+    confirmed = store.frame(sql)
+    pairs = confirmed.drop_duplicates("kalshi_id")
+    dropped = {"second_match": len(confirmed) - len(pairs), "resolved_early": 0, "no_price": 0}
+    for _, r in pairs.iterrows():
         cutoff = int(r["ref_ts"]) - horizon_h * HOUR
         if min(r["k_done"], r["p_done"]) <= cutoff:
+            dropped["resolved_early"] += 1
             continue
         hist = store.frame(
             "SELECT venue, market_id, ts, source, price FROM price_history WHERE "
@@ -283,6 +287,7 @@ def paired_table(
         pk = cal.price_at_horizon(mids["ts"], mids["price"].to_numpy(), cutoff, 0)
         pp = cal.price_at_horizon(poly["ts"], poly["price"].to_numpy(), cutoff, 0)
         if pk is None or pp is None:
+            dropped["no_price"] += 1
             continue
         if not r["same_direction"]:
             pp, r["yp"] = 1 - pp, 1 - r["yp"]
@@ -308,6 +313,8 @@ def paired_table(
     )
     return table, {
         "horizon_h": horizon_h,
+        "confirmed_and_resolved": len(confirmed),
+        **dropped,
         "pairs": len(same),
         "events": same["event"].nunique(),
         "outcome_disagreements": len(table) - len(same),
