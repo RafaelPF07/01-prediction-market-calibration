@@ -471,7 +471,13 @@ def import_review(path: Path = typer.Option(Path("reports/final/match_review.csv
     df = pd.read_csv(path, keep_default_na=False, dtype={"polymarket_id": str})
     with _store(_settings()) as store:
         store.upsert_matches(
-            MatchCandidate(r.kalshi_id, r.polymarket_id, r.score, flags=json.loads(r.flags))
+            MatchCandidate(
+                r.kalshi_id,
+                r.polymarket_id,
+                r.score,
+                same_direction="direction_inverted" not in r.flags,
+                flags=json.loads(r.flags),
+            )
             for r in df.itertuples()
         )
         for r in df.itertuples():
