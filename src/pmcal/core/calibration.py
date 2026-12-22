@@ -22,6 +22,7 @@ where look-ahead bias sneaks in.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -281,6 +282,111 @@ def paired_brier_difference(
         lambda d, _y: float(np.mean(d)), loss_gap, y_arr, n_boot=n_boot, seed=seed, groups=groups
     )
     return float(np.mean(loss_gap)), lo, hi
+
+
+def exact_wins_interval(wins: int, alpha: float = 0.05) -> tuple[float, float]:
+    """Exact (Garwood) interval for the expected number of wins, given that `wins` were seen.
+
+    With a handful of wins the bootstrap interval is too narrow: it can only redraw the wins it
+    has. This asks instead which true averages could plausibly have produced this count, using
+    the Poisson distribution (many chances, each unlikely). It assumes independent markets.
+    """
+
+    def at_most(k: int, mean: float) -> float:
+        return sum(math.exp(-mean + i * math.log(mean) - math.lgamma(i + 1)) for i in range(k + 1))
+
+    def solve(k: int, target: float) -> float:  # at_most falls as the mean rises
+        lo, hi = 1e-12, 10.0 * (k + 5)
+        for _ in range(100):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if at_most(k, mid) > target else (lo, mid)
+        return (lo + hi) / 2
+
+    if wins < 0:
+        raise ValueError("wins must not be negative")
+    lower = 0.0 if wins == 0 else solve(wins - 1, 1 - alpha / 2)
+    return lower, solve(wins, alpha / 2)
+
+
+def chance_of_at_most(p: Sequence[float] | FloatArray, wins: int) -> float:
+    """P(this many wins or fewer) if every price were the true probability. Exact.
+
+    Adds the markets one at a time: after each, `dist[k]` is the chance of k wins so far. Assumes
+    independent markets.
+    """
+    dist = np.zeros(wins + 1)
+    dist[0] = 1.0
+    for price in _as_float_array(p):
+        shifted = np.concatenate([[0.0], dist[:-1]])
+        dist = dist * (1 - price) + shifted * price
+    return float(dist.sum())
+
+
+# 97.5% points of Student's t for 1 to 10 degrees of freedom
+_T975 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228)
+
+
+def group_mean_interval(
+    values: Sequence[float] | FloatArray, groups: Sequence[str]
+) -> tuple[float, float, float]:
+    """Mean of the group means, with a 95% t interval that treats each group as ONE observation.
+
+    For a few large groups (2 to 11 sampled days). Whatever moves a whole day moves its mean, so
+    this is the honest interval when days, not markets, are the independent draws. A bootstrap over
+    six days would be too narrow.
+    """
+    means = pd.Series(_as_float_array(values)).groupby(np.asarray(groups)).mean().to_numpy()
+    if not 2 <= len(means) <= len(_T975) + 1:
+        raise ValueError("needs 2 to 11 groups")
+    half = _T975[len(means) - 2] * float(np.std(means, ddof=1)) / math.sqrt(len(means))
+    centre = float(np.mean(means))
+    return centre, centre - half, centre + half
+
+
+def _logit(p: FloatArray) -> FloatArray:
+    clipped = np.clip(p, 0.001, 0.999)
+    return np.asarray(np.log(clipped / (1 - clipped)), dtype=np.float64)
+
+
+def fit_recalibration(
+    p: Sequence[float] | FloatArray, y: Sequence[int] | FloatArray
+) -> tuple[float, float]:
+    """(a, b) of the logistic correction: corrected p = sigmoid(a + b * logit(p)).
+
+    a = 0, b = 1 means the prices need no correction. a < 0 means YES is overpriced; b > 1 means
+    prices are too close to 50%. Fitted by Newton's method on the log likelihood, with a very weak
+    pull towards (0, 1) so that perfectly separated data still gives a finite answer.
+    """
+    x = np.column_stack([np.ones(len(p)), _logit(_as_float_array(p))])
+    y_arr = _as_float_array(y)
+    prior = np.array([0.0, 1.0])
+    beta = prior.copy()
+    for _ in range(50):
+        fitted = 1 / (1 + np.exp(-x @ beta))
+        gradient = x.T @ (y_arr - fitted) - 0.01 * (beta - prior)
+        hessian = (x * (fitted * (1 - fitted))[:, None]).T @ x + 0.01 * np.eye(2)
+        step = np.linalg.solve(hessian, gradient)
+        beta = beta + step
+        if np.max(np.abs(step)) < 1e-10:
+            break
+    return float(beta[0]), float(beta[1])
+
+
+def recalibrate_out_of_sample(
+    p: Sequence[float] | FloatArray, y: Sequence[int] | FloatArray, folds: Sequence[str]
+) -> FloatArray:
+    """Correct each fold's prices with a curve fitted on the OTHER folds only.
+
+    If a bias is real and stable, this lowers the Brier score. If it was a fluke of some days, the
+    correction learned elsewhere does not help.
+    """
+    p_arr, y_arr, fold_arr = _as_float_array(p), _as_float_array(y), np.asarray(folds)
+    out = np.empty(len(p_arr))
+    for fold in np.unique(fold_arr):
+        test = fold_arr == fold
+        a, b = fit_recalibration(p_arr[~test], y_arr[~test])
+        out[test] = 1 / (1 + np.exp(-(a + b * _logit(p_arr[test]))))
+    return out
 
 
 def favourite_longshot_table(

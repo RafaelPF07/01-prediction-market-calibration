@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from pmcal import plotting
+from pmcal import diagnostics, plotting
 from pmcal.core import calibration as cal
 from pmcal.core import fees
 from pmcal.store import Store
@@ -381,6 +381,7 @@ def run_study(store: Store, out: Path, n_boot: int = 2000) -> dict[str, Any]:
     by_category: list[dict[str, Any]] = []
     longshots: list[dict[str, Any]] = []
     gaps: list[dict[str, Any]] = []
+    primary: dict[int, dict[str, pd.DataFrame]] = {}
     for spec in SPECS:
         kept: dict[str, pd.DataFrame] = {}
         for venue in VENUES:
@@ -416,9 +417,11 @@ def run_study(store: Store, out: Path, n_boot: int = 2000) -> dict[str, Any]:
             gaps.append({"spec": spec.name, "kalshi_minus_polymarket": d, "lo": lo, "hi": hi})
         if spec in (PRIMARY, SECOND):
             _figures(kept, spec, out, n_boot)
-    paired = []
+            primary[spec.horizon_h] = kept
+    paired, pair_tables = [], {}
     for h in (24, 168):
         table, summaries = paired_table(store, h, n_boot)
+        pair_tables[h] = table
         if summaries:
             table.to_csv(out / f"paired_{h}h.csv", index=False)
             paired += summaries
@@ -429,12 +432,58 @@ def run_study(store: Store, out: Path, n_boot: int = 2000) -> dict[str, Any]:
         "longshots": longshots,
         "venue_gap": gaps,
         "paired": paired,
+        **_follow_up(primary, panels, pair_tables, out, n_boot),
     }
     for name, rows in tables.items():
         pd.DataFrame(rows).to_csv(out / f"{name}.csv", index=False)
     results = {"n_boot": n_boot, **tables}
     (out / "results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     return results
+
+
+def _follow_up(
+    primary: dict[int, dict[str, pd.DataFrame]],
+    panels: dict[str, pd.DataFrame],
+    pair_tables: dict[int, pd.DataFrame],
+    out: Path,
+    n_boot: int,
+) -> dict[str, list[dict[str, Any]]]:
+    """The post-hoc checks of ADR-019, and the overview figure drawn from them."""
+    bias: list[dict[str, Any]] = []
+    longshots: list[dict[str, Any]] = []
+    recalibration: list[dict[str, Any]] = []
+    for h, kept in primary.items():
+        history = panels[f"{h}h"]
+        bias += diagnostics.bias_rows(kept, history, pair_tables[h], h, POLY_SOURCE, n_boot)
+        recalibration += diagnostics.recalibration_rows(kept, history, h, n_boot)
+        for venue, f in kept.items():
+            cheap = f[f["p"] < 0.10]
+            if cheap.empty:
+                continue
+            key = {"horizon_h": h, "venue": venue}
+            longshots.append(
+                key | diagnostics.longshot_row(cheap, cheap["p"] + cheap["fee"], "mid")
+            )
+            if venue == "kalshi":
+                hist = history[history["venue"] == venue]
+                ask = diagnostics.kalshi_ask(cheap, cal.quote_mid_history(hist), hist, h)
+                info = hist.drop_duplicates("market_id").set_index("market_id")["fee_info"]
+                cost = ask + [
+                    fee_per_contract(venue, a, json.loads(info[m]))
+                    for a, m in zip(ask, cheap["market_id"], strict=True)
+                ]
+                longshots.append(key | diagnostics.longshot_row(cheap, cost, "ask"))
+    pairs = pair_tables[24]
+    if len(pairs):
+        tables, ci = {}, {}
+        for venue in VENUES:
+            p, y = pairs[f"p_{venue}"].to_numpy(float), pairs[f"y_{venue}"].to_numpy(float)
+            events = pairs["event"].astype(str).tolist()
+            tables[venue] = cal.reliability_table(p, y, 10)
+            ci[venue] = cal.reliability_intervals(p, y, events, 10, n_boot=n_boot)
+        rows = pd.DataFrame([r for r in bias if r["horizon_h"] == 24])
+        plotting.save(plotting.overview(tables, ci, rows), out / "overview.png")
+    return {"bias": bias, "longshots_exact": longshots, "recalibration": recalibration}
 
 
 def _figures(kept: dict[str, pd.DataFrame], spec: Spec, out: Path, n_boot: int) -> None:

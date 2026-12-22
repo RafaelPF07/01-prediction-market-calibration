@@ -78,6 +78,10 @@ def test_run_study_writes_everything(store: Store, tmp_path: Path) -> None:
         "reliability_24h.png",
         "favourite_longshot_24h.png",
         "paired_24h.csv",
+        "overview.png",
+        "bias.csv",
+        "longshots_exact.csv",
+        "recalibration.csv",
     } <= names
     assert json.loads((tmp_path / "results.json").read_text())["n_boot"] == 50
     for row in results["exclusions"]:

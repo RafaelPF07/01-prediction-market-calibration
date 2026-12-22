@@ -160,6 +160,60 @@ def favourite_longshot_before_after(
     return fig
 
 
+def overview(
+    pairs: dict[str, pd.DataFrame], ci: dict[str, pd.DataFrame], bias: pd.DataFrame
+) -> Figure:
+    """The two main results side by side.
+
+    Left: reliability of both venues on the SAME contracts (`pairs`, `ci` as in
+    `reliability_diagram`). Right: YES rate minus price in points, one row of `bias` per line, with
+    the event interval (thick) and, where there is one, the interval over days (thin).
+    """
+    fig, (left, right) = plt.subplots(
+        1, 2, figsize=(12, 5), width_ratios=[1, 1.25], constrained_layout=True
+    )
+    left.plot([0, 1], [0, 1], linestyle="--", color="grey", linewidth=1)
+    left.annotate("perfect", (0.86, 0.80), color="grey", fontsize=9)
+    for (venue, df), shift, marker in zip(pairs.items(), (-0.008, 0.008), ("o", "s"), strict=False):
+        _check(df, RELIABILITY_COLUMNS, f"pairs[{venue!r}]")
+        colour, x = VENUE_COLOURS.get(venue), df["mean_forecast"] + shift
+        left.vlines(x, ci[venue]["lo"], ci[venue]["hi"], color=colour, alpha=0.5)
+        label = f"{venue.capitalize()} (n={int(df['n'].sum())})"
+        left.scatter(x, df["observed_freq"], color=colour, marker=marker, label=label, zorder=3)
+    left.set(xlim=(0, 1), ylim=(0, 1), xlabel="Market price", ylabel="How often YES happened")
+    left.set_title("Same contracts: the venues are calibrated alike", loc="left", fontsize=11)
+    left.legend(loc="upper left", frameon=False)
+    left.grid(alpha=0.3)
+
+    rows = bias.iloc[::-1].reset_index(drop=True)
+    for i, r in rows.iterrows():
+        colour = VENUE_COLOURS.get(r["venue"])
+        if pd.notna(r.get("day_lo")):
+            right.hlines(i, 100 * r["day_lo"], 100 * r["day_hi"], color="black", linewidth=1)
+        right.hlines(i, 100 * r["event_lo"], 100 * r["event_hi"], color=colour, linewidth=5)
+        right.plot(100 * r["yes_minus_price"], i, "o", color="white", mec="black", zorder=3)
+    right.axvline(0, color="black", linewidth=0.8)
+    right.set_yticks(
+        range(len(rows)),
+        [
+            f"{v.capitalize()}, {m}\nn={n}"
+            for v, m, n in zip(rows["venue"], rows["markets"], rows["n"], strict=True)
+        ],
+        fontsize=9,
+    )
+    right.set_xlabel("YES rate minus price, percentage points (below 0: YES was overpriced)")
+    right.set_title("Is YES overpriced? 24 hours before the scheduled end", loc="left", fontsize=11)
+    right.annotate(
+        "Thick: 95% interval over events. Thin: over the six sampled days.",
+        (0.0, -0.17),
+        xycoords="axes fraction",
+        fontsize=8,
+        color="dimgrey",
+    )
+    right.grid(alpha=0.3, axis="x")
+    return fig
+
+
 def gap_timeseries(gaps: pd.DataFrame, *, title: str = "Cross-venue net edge") -> Figure:
     """gaps: columns ts, kalshi_id, polymarket_id, direction, net_edge (from the gaps table)."""
     _check(gaps, {"ts", "kalshi_id", "polymarket_id", "direction", "net_edge"}, "gaps")

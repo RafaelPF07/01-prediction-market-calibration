@@ -243,3 +243,45 @@ def test_a_price_on_a_bin_edge_goes_into_the_bin_above() -> None:
     for k in range(10):
         table = cal.reliability_table([k / 10], [1], 10)
         assert table["bin_lower"].iloc[0] == k / 10
+
+
+def test_exact_wins_interval_matches_published_table() -> None:
+    # Garwood (1936) limits, as printed in standard Poisson tables
+    assert cal.exact_wins_interval(0) == pytest.approx((0.0, 3.689), abs=1e-3)
+    assert cal.exact_wins_interval(5) == pytest.approx((1.623, 11.668), abs=1e-3)
+
+
+def test_chance_of_at_most_is_binomial_for_equal_prices() -> None:
+    # 3 coins: P(0 or 1 heads) = 4/8
+    assert cal.chance_of_at_most([0.5] * 3, 1) == pytest.approx(0.5)
+    assert cal.chance_of_at_most([0.1, 0.2], 0) == pytest.approx(0.72)
+    assert cal.chance_of_at_most([0.1, 0.2], 2) == pytest.approx(1.0)
+
+
+def test_group_mean_interval_counts_groups_not_rows() -> None:
+    values = [0.1] * 500 + [0.3] * 500
+    centre, lo, hi = cal.group_mean_interval(values, ["mon"] * 500 + ["tue"] * 500)
+    assert centre == pytest.approx(0.2)
+    assert hi - lo == pytest.approx(2 * 12.706 * 0.1)  # sd 0.1414 / sqrt(2), 1 degree of freedom
+    with pytest.raises(ValueError, match="groups"):
+        cal.group_mean_interval([0.1, 0.2], ["mon", "mon"])
+
+
+def test_fit_recalibration_recovers_a_known_distortion() -> None:
+    rng = np.random.default_rng(0)
+    p = rng.uniform(0.02, 0.98, 40_000)
+    truth = 1 / (1 + np.exp(-(-0.4 + 1.3 * np.log(p / (1 - p)))))
+    a, b = cal.fit_recalibration(p, (rng.uniform(size=len(p)) < truth).astype(float))
+    assert (a, b) == pytest.approx((-0.4, 1.3), abs=0.05)
+    assert all(np.isfinite(cal.fit_recalibration([0.2, 0.8], [0, 1])))  # separable
+
+
+def test_recalibration_never_sees_the_fold_it_corrects() -> None:
+    rng = np.random.default_rng(1)
+    p, y = rng.uniform(0.1, 0.9, 200), rng.integers(0, 2, 200).astype(float)
+    folds = ["a"] * 100 + ["b"] * 100
+    before = cal.recalibrate_out_of_sample(p, y, folds)
+    y[:100] = 1 - y[:100]  # change only fold a's outcomes
+    after = cal.recalibrate_out_of_sample(p, y, folds)
+    np.testing.assert_allclose(before[:100], after[:100])
+    assert not np.allclose(before[100:], after[100:])
