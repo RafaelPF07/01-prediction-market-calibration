@@ -1,9 +1,10 @@
-"""Tests for core.matching. Rafael: delete the pytestmark line once your code passes.
-
+"""Tests for core.matching.
 These are a starting point. Add a test for every false match you find in real data.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from conftest import load
 from pmcal.clients import kalshi as k
@@ -95,3 +96,130 @@ def test_candidate_matches_finds_fed_pair() -> None:
     assert ("KXFEDDECISION-26DEC-C25", "501") in pairs
     assert all(c.polymarket_id != "503" for c in cands)  # Lakers vs Celtics matches nothing
     assert all(0.0 <= c.score <= 1.0 for c in cands)
+
+
+# ----- direction, entity and subject checks (all cases below are real markets) -------------
+
+
+def _pair(kq: str, label: str | None, pq: str) -> float:
+    a = Market(Venue.KALSHI, "k", kq, yes_label=label)
+    b = Market(Venue.POLYMARKET, "p", pq, yes_label="Yes")
+    return mt.similarity(mt.extract_features(a), mt.extract_features(b))
+
+
+_K_FED = "Will the Federal Reserve {} at their December 2026 meeting?"
+_P_FED = "Will the Fed {} after the December 2026 meeting?"
+
+
+@pytest.mark.parametrize(
+    ("text", "direction"),
+    [
+        ("Will the Federal Reserve Hike rates by 25bps?", "up"),
+        ("Will the Fed increase interest rates by 25 bps?", "up"),
+        ("Will the Federal Reserve Cut rates by 25bps?", "down"),
+        ("Will the Fed decrease interest rates by 50+ bps?", "down"),
+        ("Will the Federal Reserve Hike rates by 0bps?", "hold"),
+        ("Will there be no change in Fed interest rates?", "hold"),
+        ("Will it rain in London?", None),
+        ("Will rates be cut or raised?", None),  # both words: ambiguous, claim nothing
+        ("Will CPI be 3.0% or lower?", None),  # a comparator, not a move
+    ],
+)
+def test_direction_extraction(text: str, direction: str | None) -> None:
+    assert mt.extract_features(Market(Venue.KALSHI, "k", text)).direction == direction
+
+
+def test_hike_never_matches_cut() -> None:
+    """ADR-009: each Fed bracket used to match its mirror image at nearly the same score."""
+    right = _pair(
+        _K_FED.format("Hike rates by 25bps"),
+        "Hike 25bps",
+        _P_FED.format("increase interest rates by 25 bps"),
+    )
+    wrong = _pair(
+        _K_FED.format("Hike rates by 25bps"),
+        "Hike 25bps",
+        _P_FED.format("decrease interest rates by 25 bps"),
+    )
+    assert right >= 0.75
+    assert wrong < 0.5
+
+
+def test_hold_matches_no_change_and_not_a_move() -> None:
+    hold = _K_FED.format("Hike rates by 0bps")
+    no_change = "Will there be no change in Fed interest rates after the December 2026 meeting?"
+    assert _pair(hold, "Fed maintains rate", no_change) >= 0.75
+    assert (
+        _pair(hold, "Fed maintains rate", _P_FED.format("increase interest rates by 25 bps")) < 0.5
+    )
+
+
+def test_more_than_25bps_is_50_plus() -> None:
+    """The Fed moves in 25bp steps, so Kalshi's ">25bps" is Polymarket's "50+ bps"."""
+    big = _K_FED.format("Cut rates by >25bps")
+    assert _pair(big, "Cut >25bps", _P_FED.format("decrease interest rates by 50+ bps")) >= 0.75
+    assert _pair(big, "Cut >25bps", _P_FED.format("decrease interest rates by 25 bps")) < 0.5
+
+
+def test_entities_are_populated() -> None:
+    f = mt.extract_features(Market(Venue.KALSHI, "k", "Will the US recognize Palestine?"))
+    assert {"united states", "palestine"} <= f.entities
+
+
+def test_country_in_kalshi_label_must_match() -> None:
+    """ADR-009: "Who will recognize Palestine?" keeps the country in yes_label only."""
+    q, p = "Who will recognize Palestine?", "Will Italy recognize Palestine before 2027?"
+    assert _pair(q, "Italy", p) >= 0.6
+    assert _pair(q, "Austria", p) < 0.5
+    assert _pair(q, "USA", "Will the US recognize Palestine before 2027?") >= 0.6
+
+
+@pytest.mark.parametrize(
+    ("kq", "label", "pq"),
+    [
+        (
+            "Will Israel and Qatar normalize relations before 2027?",
+            "Before Jan 1, 2027",
+            "Israel and Lebanon normalize relations before 2027?",
+        ),
+        (
+            "Will Kash Patel be arrested before Jan 2027?",
+            "Kash Patel",
+            "Will BP be acquired before 2027?",
+        ),
+        (
+            "Will Donald Trump sue Michael Wolff before 2027?",
+            "Michael Wolff",
+            "Will Trump resign before 2027?",
+        ),
+        (
+            "Will John Fetterman endorse Susan Collins in the 2026 Maine Senate election before "
+            "Nov 3, 2026?",
+            "John Fetterman",
+            "Will the Republicans win the Ohio Senate race in 2026?",
+        ),
+    ],
+)
+def test_real_false_matches_now_score_low(kq: str, label: str, pq: str) -> None:
+    assert _pair(kq, label, pq) < 0.5
+
+
+def test_team_label_picks_the_right_side_of_a_game() -> None:
+    q = "Arsenal vs Chelsea Winner?"
+    assert _pair(q, "Arsenal", "Will Arsenal FC win on 2026-12-26?") > _pair(
+        q, "Chelsea", "Will Arsenal FC win on 2026-12-26?"
+    )
+    assert _pair(q, "Chelsea", "Will Arsenal FC win on 2026-12-26?") < 0.5
+
+
+def test_boilerplate_not_in_rules_is_not_negation() -> None:
+    a = Market(Venue.KALSHI, "k", "Will X win?", rules_text="Ties do not count.")
+    b = Market(Venue.POLYMARKET, "p", "Will X win?", rules_text="Highest vote share wins.")
+    assert "direction_inverted" not in mt.settlement_flags(a, b)
+    assert mt.extract_features(Market(Venue.KALSHI, "k", "Will X not win?")).negated
+
+
+def test_opposite_direction_is_flagged() -> None:
+    a = Market(Venue.KALSHI, "k", "Will the Fed hike rates by 25bps?", rules_text="r")
+    b = Market(Venue.POLYMARKET, "p", "Will the Fed cut rates by 25bps?", rules_text="r")
+    assert "opposite_direction" in mt.settlement_flags(a, b)

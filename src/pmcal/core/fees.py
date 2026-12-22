@@ -56,7 +56,6 @@ def kalshi_fee(
     return fee_cents / 100
 
 
-
 def polymarket_fee(
     price: float,
     shares: float,
@@ -108,4 +107,3 @@ def fee_per_contract(
         raise ValueError(f"unknown venue: {venue!r}")
 
     return total_fee / size
-    raise NotImplementedError("Rafael: dispatch to kalshi_fee / polymarket_fee and divide by size.")

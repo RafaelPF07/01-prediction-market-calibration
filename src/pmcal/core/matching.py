@@ -1,4 +1,4 @@
-"""Cross-venue contract matching (CORE: Rafael writes these).
+"""Cross-venue contract matching (CORE; written by Claude at Rafael's request, see ADR-014).
 
 Goal: pair a Kalshi market with a Polymarket market that pays out on the SAME event.
 Text similarity finds candidates; rules decide whether they are truly equivalent; a human
@@ -15,6 +15,7 @@ Things that make two similar-looking contracts different (each should become a f
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -38,6 +39,15 @@ _ABBREVIATIONS = {
     "fed": "federal reserve",
     "bps": "basis points",
     "cpi": "consumer price index",
+    "u s": "united states",
+    "us": "united states",
+    "usa": "united states",
+    "uk": "united kingdom",
+    "democrat": "democratic",
+    "democrats": "democratic",
+    "republicans": "republican",
+    "winner": "win",
+    "wins": "win",
 }
 
 _TEMPLATE_WORDS = frozenset(
@@ -68,6 +78,16 @@ _TEMPLATE_WORDS = frozenset(
         "or",
         "at",
         "new",
+        "vs",
+        "before",
+        "after",
+        "during",
+        "between",
+        "their",
+        "there",
+        "who",
+        "what",
+        "which",
         "january",
         "february",
         "march",
@@ -83,6 +103,36 @@ _TEMPLATE_WORDS = frozenset(
     }
 )
 
+# Words that say which way something moves. Checked on the question only: rule texts list every
+# possible outcome ("a hike resolves ... a cut resolves ..."), so they always contain both.
+_UP_WORDS = r"\b(hikes?|hiked|raises?|raised|increases?|increased)\b"
+_DOWN_WORDS = r"\b(cuts?|decreases?|decreased|lowers?|lowered|reduces?|reduced)\b"
+_HOLD_WORDS = r"\b(no change|unchanged|maintains?|holds?)\b"
+_DIRECTION_TOKENS = frozenset(
+    {"hike", "raise", "increase", "cut", "decrease", "lower", "reduce", "maintains", "hold"}
+)
+
+_CLUB_AFFIXES = frozenset({"fc", "afc", "cf", "sc", "ac", "cd", "club", "city", "united"})
+
+# Names where a mismatch settles the question: two markets that each name a different one of
+# these are about different things, whatever else they share. Multi-word names stay together.
+_KNOWN_NAMES = (
+    "united states|united kingdom|saudi arabia|south korea|north korea|new zealand|south africa|"
+    "israel|lebanon|syria|iran|iraq|qatar|egypt|turkey|jordan|yemen|russia|ukraine|china|taiwan|"
+    "japan|india|pakistan|australia|austria|belgium|canada|mexico|brazil|argentina|chile|peru|"
+    "colombia|venezuela|cuba|panama|greenland|denmark|norway|sweden|finland|netherlands|germany|"
+    "france|spain|portugal|italy|greece|switzerland|poland|hungary|romania|ireland|singapore|"
+    "democratic|republican|"
+    "new york|new jersey|new hampshire|new mexico|north carolina|south carolina|north dakota|"
+    "south dakota|west virginia|rhode island|alabama|alaska|arizona|arkansas|california|"
+    "colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|"
+    "kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|"
+    "montana|nebraska|nevada|ohio|oklahoma|oregon|pennsylvania|tennessee|texas|utah|vermont|"
+    "virginia|washington|wisconsin|wyoming"
+)
+_KNOWN_RE = re.compile(rf"\b(?:{_KNOWN_NAMES})\b")
+_KNOWN_SET = frozenset(_KNOWN_NAMES.split("|"))
+
 _GT_WORDS = r"\b(above|more than|greater than|exceeds|over)\b"
 _GTE_WORDS = r"\b(at least|or higher|or more)\b"
 _LT_WORDS = r"\b(below|less than|under)\b"
@@ -97,7 +147,9 @@ class MatchFeatures:
     normalised_text: str
     numbers: tuple[float, ...] = ()
     dates: tuple[str, ...] = ()  # ISO dates found in text
-    entities: frozenset[str] = field(default_factory=frozenset)
+    entities: frozenset[str] = field(default_factory=frozenset)  # names, lowercased
+    subject: frozenset[str] = field(default_factory=frozenset)  # names in the outcome label
+    direction: str | None = None  # "up", "down", "hold" or None
     comparator: str | None = None  # ">", ">=", "<", "<=", "=" or None
     negated: bool = False
 
@@ -109,6 +161,11 @@ def normalise_question(text: str) -> str:
     in December?" should normalise to strings that share most tokens.
     """
     out = text.lower()
+    # The Fed moves in 25bp steps: ">25bps" (Kalshi) and "50+ bps" (Polymarket) are one bracket.
+    out = re.sub(r">\s*25\s*(?=bps)", "50 ", out)
+    # Kalshi words the hold bracket as "Hike rates by 0bps".
+    out = re.sub(r"\b(?:hike|cut) rates by 0\s*bps", "no change in rates", out)
+    out = re.sub(r"\bu\.s\.(a\.)?", "us", out)
     # split "25bps" / "60f" into separate tokens before expanding abbreviations
     out = re.sub(r"(\d)([a-z])", r"\1 \2", out)
     out = re.sub(r"([a-z])(\d)", r"\1 \2", out)
@@ -132,6 +189,42 @@ def _extract_comparator(normalised_text: str) -> str | None:
     return None
 
 
+def _extract_direction(normalised_text: str) -> str | None:
+    """Which way the question says something moves. None if it says nothing, or says both."""
+    text = re.sub(r"\bor lower\b", " ", normalised_text)  # a comparator, not a move
+    if re.search(_HOLD_WORDS, text):
+        return "hold"
+    up, down = re.search(_UP_WORDS, text), re.search(_DOWN_WORDS, text)
+    if bool(up) == bool(down):
+        return None
+    return "up" if up else "down"
+
+
+def _extract_entities(text: str) -> frozenset[str]:
+    """Names in `text`: known places and parties, plus every other capitalised word.
+
+    Capital letters are a cheap proper-noun detector and need the original text, before
+    normalise_question() lowercases it. Template words ("Will"), months, club affixes ("FC")
+    and Kalshi's capitalised verbs ("Cut") are removed.
+    """
+    normalised = normalise_question(text)
+    names = set(_KNOWN_RE.findall(normalised))
+    inside_known = {word for name in names for word in name.split()}
+    for word in re.findall(r"\b[A-Z][\w.'-]*", text):
+        for token in normalise_question(word).split():
+            if (
+                len(token) > 1
+                and not token.isdigit()
+                and token not in _TEMPLATE_WORDS
+                and token not in _DIRECTION_TOKENS
+                and token not in _CLUB_AFFIXES
+                and token not in inside_known
+                and token != "win"
+            ):
+                names.add(token)
+    return frozenset(names)
+
+
 def extract_features(market: Market) -> MatchFeatures:
     """Pull numbers, dates, comparator words and negation out of question + rules_text.
 
@@ -150,16 +243,23 @@ def extract_features(market: Market) -> MatchFeatures:
     # and dates still read question + rules, since the precise wording sometimes only
     # appears there and they don't suffer the same false-mismatch problem.
     raw = f"{market.question} {market.rules_text or ''}"
-    negated = bool(re.search(r"\bnot\b|n't\b", raw.lower()))
+    # Question only: nearly every rule text contains "not" somewhere ("ties do not count").
+    negated = bool(re.search(r"\bnot\b|n't\b", market.question.lower()))
     normalised = normalise_question(market.question)
     numbers = tuple(float(n) for n in re.findall(r"\d+(?:\.\d+)?", normalised))
     dates = tuple(re.findall(r"\d{4}-\d{2}-\d{2}", raw))
     comparator = _extract_comparator(normalise_question(raw))
+    # Kalshi often keeps the thing being bet on in the outcome label ("Who will recognize
+    # Palestine?" + "Italy"), so the label's names are the subject of the market.
+    label = market.yes_label or ""
+    subject = _extract_entities(label) if label.lower() not in {"yes", "no"} else frozenset()
     return MatchFeatures(
         normalised_text=normalised,
         numbers=numbers,
         dates=dates,
-        entities=frozenset(),
+        entities=_extract_entities(market.question) | subject,
+        subject=subject,
+        direction=_extract_direction(normalised),
         comparator=comparator,
         negated=negated,
     )
@@ -175,6 +275,18 @@ def _content_tokens(normalised_text: str) -> set[str]:
     }
 
 
+def _entity_conflict(a: MatchFeatures, b: MatchFeatures) -> bool:
+    """True if the names in the two markets show they are about different things."""
+    if a.entities and b.entities and not a.entities & b.entities:
+        return True
+    known_a, known_b = a.entities & _KNOWN_SET, b.entities & _KNOWN_SET
+    if known_a - known_b and known_b - known_a:  # each names a place the other does not
+        return True
+    if a.subject and b.entities and not a.subject & b.entities:
+        return True
+    return bool(b.subject and a.entities and not b.subject & a.entities)
+
+
 def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
     """Score in [0, 1]. Suggested: rapidfuzz.fuzz.token_set_ratio / 100 on text, then
     penalise number or date mismatches hard (a CPI 3.0 vs 3.1 bracket is a different bet)."""
@@ -185,6 +297,11 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
         score *= 0.5
     if a.negated != b.negated:
         score *= 0.5
+
+    if a.direction and b.direction and a.direction != b.direction:
+        score *= 0.3
+    if _entity_conflict(a, b):
+        score *= 0.3
 
     # Many markets share the same "Will X happen by <date>?" template and the same
     # deadline, with zero real overlap in what X actually is (e.g. "Will a new Supreme
@@ -197,6 +314,11 @@ def similarity(a: MatchFeatures, b: MatchFeatures) -> float:
         overlap = len(content_a & content_b) / min(len(content_a), len(content_b))
         if overlap < 0.2:
             score *= 0.3
+        # Sharing only a name is not enough either: "Trump sue Wolff" vs "Trump resign".
+        names = {word for name in a.entities | b.entities for word in name.split()}
+        rest_a, rest_b = content_a - names, content_b - names
+        if rest_a and rest_b and not rest_a & rest_b:
+            score *= 0.5
 
     return max(0.0, min(1.0, score))
 
@@ -228,6 +350,10 @@ def settlement_flags(kalshi: Market, poly: Market) -> list[str]:
         flags.append("comparator_mismatch")
     if fk.negated != fp.negated:
         flags.append("direction_inverted")
+    if fk.direction and fp.direction and fk.direction != fp.direction:
+        flags.append("opposite_direction")
+    if _entity_conflict(fk, fp):
+        flags.append("entity_mismatch")
     if not kalshi.rules_text or not poly.rules_text:
         flags.append("missing_rules")
     return flags
@@ -247,19 +373,24 @@ def candidate_matches(
     otherwise this is O(n*m) fuzzy comparisons. Then score, filter by min_score, attach
     settlement_flags and same_direction.
     """
-    poly_features = [(pmkt, extract_features(pmkt)) for pmkt in poly_markets]
+    # Sort Polymarket markets by close time so each Kalshi market only looks at a slice.
+    dated = sorted(
+        (m for m in poly_markets if m.close_ts is not None), key=lambda m: m.close_ts or 0
+    )
+    undated = [(m, extract_features(m)) for m in poly_markets if m.close_ts is None]
+    poly_features = [(m, extract_features(m)) for m in dated]
+    close_times = [m.close_ts or 0 for m in dated]
     results: list[MatchCandidate] = []
 
     for kmkt in kalshi_markets:
         fk = extract_features(kmkt)
         scored: list[tuple[float, Market]] = []
-        for pmkt, fp in poly_features:
-            if (
-                kmkt.close_ts is not None
-                and pmkt.close_ts is not None
-                and abs(kmkt.close_ts - pmkt.close_ts) > max_close_gap_seconds
-            ):
-                continue
+        nearby = poly_features
+        if kmkt.close_ts is not None:
+            lo = bisect_left(close_times, kmkt.close_ts - max_close_gap_seconds)
+            hi = bisect_right(close_times, kmkt.close_ts + max_close_gap_seconds)
+            nearby = poly_features[lo:hi]
+        for pmkt, fp in nearby + undated:
             score = similarity(fk, fp)
             if score < min_score:
                 continue
