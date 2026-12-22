@@ -122,7 +122,7 @@ Register-ScheduledTask -TaskName pmcal-gaps -Action $action -Trigger $trigger
 - [x] Coverage >= 90% on core; mypy clean
 - [x] `docs/STUDY_NOTES.md` for Rafael
 - [ ] Rafael: re-implement the core from the exercises in STUDY_NOTES.md
-- [ ] Rafael: review ADR-005 and ADR-010 to ADR-016, change what they disagree with
+- [ ] Rafael: review ADR-005 and ADR-010 to ADR-018, change what they disagree with
 - [ ] Tag v1.0; update CV bullet
 - [ ] Done when: CLAUDE.md section 13 checklist complete. Open: core written by Rafael, one week of gap
       data and its chart, the v1.0 tag

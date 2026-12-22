@@ -200,11 +200,11 @@ scope to try to close with more regex. Next session: confirm/reject the Fed pair
 rest of the current 105 candidates, and consider adding a small direction-keyword or
 entity-keyword check only if false positives from this specific pattern keep recurring.
 
-Follow-up, 2026-12-22: both blind spots are fixed, test-first. The matcher now reads direction, names
-(countries, states, parties, offices, capitalised words), dates and percentages. A live run then
-showed more false matches, each now a regression test: Manchester City with United, football teams
-with Senate races of the same state, Senate with governor, "win" with "win by 35%". It also showed
-true pairs being missed because Kalshi labels a party market with the candidate's name.
+Follow-up, 2026-12-22: both blind spots are fixed, test-first. The matcher now reads direction,
+names (countries, states, parties, offices, capitalised words), dates and percentages. A live run
+then showed more false matches, each now a regression test: Manchester City with United, football
+teams with Senate races of the same state, Senate with governor, "win" with "win by 35%". It also
+showed true pairs being missed because Kalshi labels a party market with the candidate's name.
 
 ## ADR-010: score a random sample, not the newest settled markets
 
@@ -289,30 +289,61 @@ against the existing tests. Until that is done, do not claim to have written the
 
 ## ADR-015: robustness checks added after the first results
 
-Date: 2026-12-22
-Status: accepted (Claude's decision, for Rafael to review)
-Context: the first run dropped 377 of 1,025 Kalshi markets at 24h. Two reasons: spreads above 10
-cents, and Kalshi writing no candle in hours without a change, which our 6-hour limit reads as stale.
-Decision: keep the headline method as fixed in ADR-005. Add two checks to `pmcal study`: "standing
-quote" (the last quote however old, looked up to 30 days back by `pmcal fill-quotes`) and "any
-spread". They are labelled as added after seeing results.
-Alternatives: switching the headline to standing quotes, which is arguably the better rule. Rejected
-because the change would have been made after seeing scores.
-Consequences: Kalshi's 24h Brier score is 0.097 (headline), 0.085 (standing quote) or 0.120 (any
-spread). It depends on the filter, which the write-up says.
+Date: 2026-12-22 Status: accepted (Claude's decision, for Rafael to review) Context: the first run
+dropped 377 of 1,025 Kalshi markets at 24h. Two reasons: spreads above 10 cents, and Kalshi writing
+no candle in hours without a change, which our 6-hour limit reads as stale. Decision: keep the
+headline method as fixed in ADR-005. Add two checks to `pmcal study`: "standing quote" (the last
+quote however old, looked up to 30 days back by `pmcal fill-quotes`) and "any spread". They are
+labelled as added after seeing results. Alternatives: switching the headline to standing quotes,
+which is arguably the better rule. Rejected because the change would have been made after seeing
+scores. Consequences: Kalshi's 24h Brier score is 0.098 (headline, after the fix in ADR-017), 0.085
+(standing quote) or 0.120 (any spread). It depends on the filter, which the write-up says.
 
 ## ADR-016: when a pair counts as the same bet, and the matcher's precision
 
-Date: 2026-12-22
-Status: accepted, but every decision was made by Claude and awaits Rafael's check
+Date: 2026-12-22 Status: accepted, but every decision was made by Claude and awaits Rafael's check
 Context: strictly identical rules are rare. Cancellations, ties and odd-sized rate moves are almost
-always worded differently.
-Decision: confirm a pair if it is the same bet in every ordinary outcome, and write the unusual cases
-in its note. Reject if an ordinary outcome could split it: Kalshi pays when a judge has left office,
-Polymarket when it is announced. Reject when unclear. Outcomes were not used to decide.
-How it was done: rule texts were read for each family. For football, each kind of rule text was read,
-the wording on 90 minutes was checked by program in every market, and club names were read as a list.
-Result: 707 confirmed of 807 (88%). Resolved markets: 634 of 731. Open markets: 73 of 76.
-Consequences: the precision is optimistic. The matcher was fixed on the same resolved markets, the
-families were chosen because both venues list them, and football dominates (504 of 707). Recall was
-not measured.
+always worded differently. Decision: confirm a pair if it is the same bet in every ordinary outcome,
+and write the unusual cases in its note. Reject if an ordinary outcome could split it: Kalshi pays
+when a judge has left office, Polymarket when it is announced. Reject when unclear. Outcomes were
+not used to decide. How it was done: rule texts were read for each family. For football, each kind
+of rule text was read, the wording on 90 minutes was checked by program in every market, and club
+names were read as a list. Result: 707 confirmed of 807 (88%). Resolved markets: 634 of 731. Open
+markets: 73 of 76. Consequences: the precision is optimistic. The matcher was fixed on the same
+resolved markets, the families were chosen because both venues list them, and football dominates
+(504 of 707). Recall was not measured.
+
+## ADR-017: bug fix, price comparisons ignored float rounding
+
+Date: 2026-12-22
+Status: accepted. Made after scores were seen; it restores the rule fixed in ADR-005.
+Context: a recomputation outside this code found that the spread filter compared `ask - bid` with
+0.10 exactly. In floats 0.28 - 0.18 is 0.10000000000000003, so 19 of the 91 possible whole-cent
+quotes with a true 10-cent spread were rejected, although ADR-005 says "10 cents or less".
+Decision: compare with a tolerance of 1e-9 and round midpoints to 6 decimals. The same fault was
+found and fixed in two other places: a price of exactly 0.3, 0.6 or 0.7 fell one reliability bin too
+low, and order sizes that add up to the target could be flagged as insufficient depth. Each has a
+test that failed first.
+Consequences, old to new:
+- Kalshi 24h: 648 to 650 markets, Brier 0.09705 to 0.09802. Kalshi 168h: 443 both, 0.07652 to
+  0.07649.
+- Polymarket Brier scores do not change. Its reliability does, because of the bins: 0.0048 to 0.0045
+  at 24h and 0.0071 to 0.0075 at 168h.
+- Matched pairs: 24h unchanged. 168h: 590 to 591 pairs, difference -0.00015 to -0.00013.
+- Headline longshot results and the four positive gaps: unchanged. No conclusion changes.
+
+## ADR-018: quotes with an empty side stay in the headline, with a check beside it
+
+Date: 2026-12-22 Status: accepted (for Rafael to review). Added after scores were seen, following an
+outside check. Context: a Kalshi quote of 0 bid and 4 ask passes the 10-cent rule although nobody is
+bidding. That is the case for 265 of 650 scored markets at 24h and 121 of 443 at 168h. Decision:
+keep the rule of ADR-005 for the headline. `pmcal study` gains two checks. "Two-sided quote" drops
+markets whose forecast is one-sided. "Two-sided or older" skips such quotes and uses an earlier
+two-sided one if it is at most 6 hours old. Result: Brier 0.153 (n=385) and 0.137 (n=434) at 24h;
+0.099 (n=322) and 0.098 (n=326) at 168h. The write-up uses the first check, because it changes only
+the sample. The dropped markets score 0.019 and 0.016. The rise comes mainly from uncertainty and
+resolution; reliability stays at about the same multiple of its chance level (24h: 1.2 to 1.1; 168h:
+0.8 in both). Alternatives: making two-sided quotes the headline rule. Rejected, because it would be
+chosen after seeing scores; and "nobody bids, someone asks 2 cents" is real information about an
+unlikely event. Consequences: matched pairs are unaffected (4 and 3 pairs drop, same differences).
+Kalshi's unmatched score should never be quoted without its filter.

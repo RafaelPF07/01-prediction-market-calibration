@@ -13,10 +13,10 @@ market's scheduled end:
 
 | Horizon | Venue | Markets | Brier (95% interval) | Log loss | Reliability | Resolution |
 | --- | --- | ---: | --- | ---: | ---: | ---: |
-| 24h | Kalshi | 648 | 0.097 (0.080 to 0.114) | 0.307 | 0.0057 | 0.101 |
-| 24h | Polymarket | 1,018 | 0.067 (0.057 to 0.077) | 0.217 | 0.0048 | 0.075 |
-| 168h | Kalshi | 443 | 0.077 (0.059 to 0.096) | 0.264 | 0.0057 | 0.134 |
-| 168h | Polymarket | 686 | 0.099 (0.087 to 0.113) | 0.306 | 0.0071 | 0.063 |
+| 24h | Kalshi | 650 | 0.098 (0.081 to 0.116) | 0.310 | 0.0056 | 0.101 |
+| 24h | Polymarket | 1,018 | 0.067 (0.057 to 0.077) | 0.217 | 0.0045 | 0.075 |
+| 168h | Kalshi | 443 | 0.076 (0.059 to 0.096) | 0.264 | 0.0057 | 0.134 |
+| 168h | Polymarket | 686 | 0.099 (0.087 to 0.113) | 0.306 | 0.0075 | 0.065 |
 
 These rows contain different markets, so they do not rank the venues. This comparison does:
 
@@ -41,6 +41,10 @@ These rows contain different markets, so they do not rank the venues. This compa
 
 ## Limits
 
+- Kalshi's score depends on the quote filter. Of its scored markets, 265 of 650 at 24h and 121 of 443
+  at 168h had no bid or no ask. All were priced at 5 cents or less, or 95 or more: easy calls. Leaving them out
+  raises the Brier score to 0.153 and 0.099, because the remaining sample is harder. That is not
+  evidence of worse calibration, and the matched-pair result does not change.
 - Six days, and an even mix of categories instead of the average trade.
 - Polymarket has no historical bids and asks, so prices from nearly empty books cannot be removed.
 - Longshot results rest on very few wins.
