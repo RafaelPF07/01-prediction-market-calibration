@@ -7,6 +7,7 @@ and an in-memory Store. No job ever calls a trading endpoint.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -117,6 +118,85 @@ def snapshot_polymarket(
         except HttpError as exc:
             stats.errors += 1
             log.warning("polymarket book %s failed: %s", mid, exc)
+    store.finish_run(run_id, stats.markets, stats.books, stats.errors)
+    return stats
+
+
+def fetch_market_families(
+    kalshi: KalshiClient,
+    poly: PolymarketClient,
+    store: Store,
+    *,
+    kalshi_series: Iterable[str],
+    poly_tags: Iterable[str],
+    question_pattern: str,
+    start_ts: int,
+    end_ts: int,
+    settled: bool,
+    clock: Callable[[], float] = time.time,
+) -> RunStats:
+    """Store the same kind of market from both venues so that `pmcal match` can pair them.
+
+    Kalshi is read by series, Polymarket by event tag; `question_pattern` keeps the Polymarket
+    questions of interest (a soccer event also lists exact scores, corners and so on). Open
+    markets also get a top-of-book snapshot, settled ones their outcome.
+    """
+    stats = RunStats("both")
+    run_id = store.start_run(stats.venue, "fetch-markets")
+    ts = int(clock())
+    k_raw: list[dict[str, object]] = []
+    for ticker in kalshi_series:
+        for m in kalshi.iter_markets(
+            status="settled" if settled else "open", series_ticker=ticker, page_size=1000
+        ):
+            close = k.iso_to_ts(str(m.get("close_time") or "")) or 0
+            if start_ts <= close <= end_ts + 3 * 86400:
+                k_raw.append(m)
+    wanted = re.compile(question_pattern, re.IGNORECASE)
+    p_raw = {
+        str(m["id"]): m
+        for tag in poly_tags
+        for m in poly.iter_markets_by_tag(tag, closed=settled, start_ts=start_ts, end_ts=end_ts)
+        if wanted.search(str(m.get("question") or "")) and bool(m.get("closed")) == settled
+    }
+    store.upsert_markets([k.parse_market(m) for m in k_raw], ts)
+    store.upsert_markets([pm.parse_market(m) for m in p_raw.values()], ts)
+    if settled:
+        found = [k.parse_resolution(m) for m in k_raw]
+        found += [pm.parse_resolution(m) for m in p_raw.values()]
+        stats.resolutions = store.upsert_resolutions(r for r in found if r is not None)
+    else:
+        store.insert_snapshots([k.parse_top_of_book(m, ts) for m in k_raw], run_id)
+        store.insert_snapshots([pm.parse_top_of_book(m, ts) for m in p_raw.values()], run_id)
+    stats.markets = len(k_raw) + len(p_raw)
+    store.finish_run(run_id, stats.markets, 0, 0)
+    log.info("fetched %d kalshi and %d polymarket markets", len(k_raw), len(p_raw))
+    return stats
+
+
+def snapshot_pairs(
+    kalshi: KalshiClient,
+    poly: PolymarketClient,
+    store: Store,
+    pairs: Iterable[tuple[str, str, str]],
+    *,
+    clock: Callable[[], float] = time.time,
+) -> RunStats:
+    """Fetch both books of each (kalshi_id, polymarket_id, yes_token) back to back."""
+    stats = RunStats("both")
+    run_id = store.start_run(stats.venue, "pair-books")
+    for kalshi_id, poly_id, token in pairs:
+        stats.markets += 1
+        try:
+            k_book = kalshi.get_orderbook(kalshi_id, int(clock()))
+            p_book = poly.get_book(poly_id, token, int(clock()))
+        except HttpError as exc:
+            stats.errors += 1
+            log.warning("pair %s / %s failed: %s", kalshi_id, poly_id, exc)
+            continue
+        store.insert_book(k_book, run_id)
+        store.insert_book(p_book, run_id)
+        stats.books += 2
     store.finish_run(run_id, stats.markets, stats.books, stats.errors)
     return stats
 

@@ -110,6 +110,56 @@ def favourite_longshot_chart(
     return fig
 
 
+def favourite_longshot_before_after(
+    tables: dict[str, pd.DataFrame], *, horizon: str = "24h"
+) -> Figure:
+    """One panel per venue: return per $1 of buying YES, before and after fees, by bucket.
+
+    Buckets are evenly spaced on the axis (they are not equally wide in price) and labelled
+    with their count. Lines are 95% intervals for the after-fee return. The axis stops at +150%:
+    a single win in a 2-cent bucket would otherwise flatten everything else.
+    """
+    fig, axes = plt.subplots(
+        len(tables), 1, figsize=(8, 3.4 * len(tables)), constrained_layout=True, squeeze=False
+    )
+    for ax, (venue, df) in zip(axes[:, 0], tables.items(), strict=True):
+        _check(df, FLB_COLUMNS | {"return_after_fees"}, f"tables[{venue!r}]")
+        colour = VENUE_COLOURS.get(venue)
+        x = pd.Series(range(len(df)))
+        ax.bar(
+            x - 0.2,
+            df["return_per_dollar"],
+            width=0.38,
+            color=colour,
+            alpha=0.4,
+            label="before fees",
+        )
+        ax.bar(x + 0.2, df["return_after_fees"], width=0.38, color=colour, label="after fees")
+        if "after_fees_lo" in df:
+            ax.vlines(
+                x + 0.2,
+                df["after_fees_lo"],
+                df["after_fees_hi"].clip(upper=1.5),
+                color="black",
+                linewidth=1,
+            )
+        ax.axhline(0, color="black", linewidth=0.8)
+        ax.set_ylim(-1.05, 1.5)
+        ax.set_xticks(
+            list(x),
+            [
+                f"{lo * 100:.0f}-{hi * 100:.0f}c\nn={n}"
+                for lo, hi, n in zip(df["bin_lower"], df["bin_upper"], df["n"], strict=True)
+            ],
+            fontsize=8,
+        )
+        ax.set_ylabel("Return per $1 of YES")
+        ax.set_title(f"{venue}: buying YES {horizon} before the scheduled end")
+        ax.legend(frameon=False, loc="upper right")
+        ax.grid(alpha=0.3, axis="y")
+    return fig
+
+
 def gap_timeseries(gaps: pd.DataFrame, *, title: str = "Cross-venue net edge") -> Figure:
     """gaps: columns ts, kalshi_id, polymarket_id, direction, net_edge (from the gaps table)."""
     _check(gaps, {"ts", "kalshi_id", "polymarket_id", "direction", "net_edge"}, "gaps")

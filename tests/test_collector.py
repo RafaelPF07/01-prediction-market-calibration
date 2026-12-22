@@ -6,6 +6,7 @@ from conftest import load, make_http, router
 from pmcal import collector
 from pmcal.clients.kalshi import KalshiClient
 from pmcal.clients.polymarket import PolymarketClient
+from pmcal.models import Venue
 from pmcal.store import Store
 
 
@@ -112,3 +113,32 @@ def test_run_every_survives_failures() -> None:
     n = collector.run_every(job, 60, 3, sleep=slept.append, clock=lambda: 0.0)
     assert n == 3 and calls["n"] == 3
     assert slept == [60, 60]
+
+
+def test_fetch_market_families_and_pair_books(store: Store) -> None:
+    fixture = load("polymarket_markets_page1.json")["markets"]
+    events = {"events": [{"id": "9", "slug": "fed", "markets": fixture}]}
+
+    def tagged(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["tag_slug"] == "fed"
+        return httpx.Response(200, json=events)
+
+    t = router({"/events/keyset": tagged, "/book": load("polymarket_book.json")})
+    poly = PolymarketClient(make_http(t), make_http(t), make_http(t))
+    st = collector.fetch_market_families(
+        _kalshi(),
+        poly,
+        store,
+        kalshi_series=["KXFEDDECISION"],
+        poly_tags=["fed"],
+        question_pattern="Fed",
+        start_ts=0,
+        end_ts=4_000_000_000,
+        settled=False,
+    )
+    kept = store.get_markets(Venue.POLYMARKET)
+    assert kept and all("Fed" in m.question for m in kept)
+    assert st.markets == 3 + len(kept) == store.table_counts()["snapshots"]
+    pairs = [("KXFEDDECISION-26DEC-C25", "501", "TOK"), ("KXCPIYOY-26NOV-T3.0", "502", "TOK")]
+    st = collector.snapshot_pairs(_kalshi(), poly, store, pairs)
+    assert (st.books, st.errors) == (2, 1)  # a failed leg stores neither book

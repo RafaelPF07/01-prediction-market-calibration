@@ -322,6 +322,34 @@ class PolymarketClient:
             if not cursor:
                 return
 
+    def iter_markets_by_tag(
+        self, tag_slug: str, *, closed: bool, start_ts: int | None = None, end_ts: int | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """Markets of every event with `tag_slug`, scheduled to end in [start_ts, end_ts]."""
+        cursor: str | None = None
+        bounds = {
+            "end_date_min": start_ts and datetime.fromtimestamp(start_ts, UTC).isoformat(),
+            "end_date_max": end_ts and datetime.fromtimestamp(end_ts, UTC).isoformat(),
+        }
+        while True:
+            data = self.gamma.get_json(
+                "/events/keyset",
+                {
+                    "limit": 100,
+                    "closed": "true" if closed else "false",
+                    "tag_slug": tag_slug,
+                    "after_cursor": cursor,
+                    **bounds,
+                },
+            )
+            for event in data.get("events") or []:
+                stub = {"id": event.get("id"), "slug": event.get("slug")}
+                for market in event.get("markets") or []:
+                    yield {**market, "events": [stub]}
+            cursor = data.get("next_cursor") or None
+            if not cursor:
+                return
+
     def get_markets_by_id(self, ids: Sequence[str], *, closed: bool) -> list[dict[str, Any]]:
         data: list[dict[str, Any]] = self.gamma.get_json(
             "/markets",

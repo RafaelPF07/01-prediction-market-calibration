@@ -10,6 +10,7 @@ import logging
 import time
 from datetime import date
 from enum import StrEnum
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import typer
@@ -248,8 +249,129 @@ def build_sample(
         store.finish_run(run_id, len(todo), 0, errors)
 
 
+def _utc(day: str) -> int:
+    return sampling.day_bounds(date.fromisoformat(day))[0]
+
+
+@app.command("fetch-markets")
+def fetch_markets(
+    kalshi_series: str = typer.Option(..., help="Comma-separated series; SENATE?? = any 2 chars."),
+    poly_tags: str = typer.Option(..., help="Comma-separated Polymarket event tag slugs."),
+    question: str = typer.Option(".", help="Regex the Polymarket question must match."),
+    start: str = typer.Option(..., help="Earliest end date, YYYY-MM-DD."),
+    end: str = typer.Option(..., help="Latest end date, YYYY-MM-DD."),
+    settled: bool = typer.Option(False, help="Resolved markets instead of open ones."),
+) -> None:
+    """Store one family of markets from both venues, ready for `pmcal match` (live)."""
+    s = _settings()
+    kc = _kalshi(s)
+    wanted = kalshi_series.split(",")
+    if any("?" in w for w in wanted):
+        known = [str(x["ticker"]) for x in kc.list_series()]
+        wanted = [t for t in known if any(fnmatchcase(t, w) for w in wanted)]
+        typer.echo(f"{len(wanted)} Kalshi series match")
+    with _store(s) as store:
+        st = collector.fetch_market_families(
+            kc,
+            _poly(s),
+            store,
+            kalshi_series=wanted,
+            poly_tags=poly_tags.split(","),
+            question_pattern=question,
+            start_ts=_utc(start),
+            end_ts=_utc(end) + 86399,
+            settled=settled,
+        )
+    typer.echo(str(st))
+
+
+@app.command("snapshot-pairs")
+def snapshot_pairs() -> None:
+    """Order books for both legs of every confirmed, still-open pair (live). Then run `gaps`."""
+    s = _settings()
+    now = int(time.time())
+    with _store(s) as store:
+        by_id = {(m.venue, m.market_id): m for m in store.get_markets()}
+        pairs = []
+        for mt in store.get_matches("confirmed"):
+            km = by_id.get((Venue.KALSHI, mt.kalshi_id))
+            pmkt = by_id.get((Venue.POLYMARKET, mt.polymarket_id))
+            if km is None or pmkt is None or pmkt.yes_token_id is None:
+                continue
+            if km.status == "active" and pmkt.status == "active" and (km.close_ts or 0) > now:
+                pairs.append((mt.kalshi_id, mt.polymarket_id, pmkt.yes_token_id))
+        st = collector.snapshot_pairs(_kalshi(s), _poly(s), store, pairs)
+    typer.echo(str(st))
+
+
+@app.command("backfill-pairs")
+def backfill_pairs() -> None:
+    """Price windows for confirmed pairs where both markets have resolved (live)."""
+    s = _settings()
+    with _store(s) as store:
+        rows = store.frame(
+            """SELECT m.kalshi_id, m.polymarket_id, p.close_ts, p.yes_token_id FROM matches m
+               JOIN markets p ON p.venue='polymarket' AND p.market_id=m.polymarket_id
+               JOIN resolutions a ON a.venue='kalshi' AND a.market_id=m.kalshi_id
+               JOIN resolutions b ON b.venue='polymarket' AND b.market_id=m.polymarket_id
+               WHERE m.status='confirmed'"""
+        )
+        have = store.markets_with_history()
+        k_refs = {
+            r.kalshi_id: int(r.close_ts)
+            for r in rows.itertuples()
+            if ("kalshi", r.kalshi_id) not in have
+        }
+        p_refs = {
+            r.polymarket_id: int(r.close_ts)
+            for r in rows.itertuples()
+            if ("polymarket", r.polymarket_id) not in have
+        }
+        tokens = dict(zip(rows["polymarket_id"], rows["yes_token_id"], strict=True))
+        n = sampling.fetch_kalshi_windows(_kalshi(s), store, k_refs)
+        m, errors = sampling.fetch_poly_windows(_poly(s), store, p_refs, tokens)
+    typer.echo(f"{len(rows)} resolved pairs; {n} kalshi and {m} polymarket points, {errors} errors")
+
+
 @app.command()
-def match(min_score: float = typer.Option(0.75)) -> None:
+def study(
+    out: Path = typer.Option(None, help="Output folder (default reports/final)."),
+    n_boot: int = typer.Option(2000),
+) -> None:
+    """Compute every table and figure in reports/WRITEUP.md from the database."""
+    from pmcal.study import run_study
+
+    s = _settings()
+    target = out or s.reports_dir / "final"
+    with _store(s) as store:
+        results = run_study(store, target, n_boot)
+    for r in results["scores"]:
+        typer.echo(
+            f"{r['spec']:26s} {r['venue']:10s} n={r['n']:4d} events={r['events']:4d} "
+            f"brier={r['brier']:.4f} [{r['lo']:.4f}, {r['hi']:.4f}] logloss={r['log_loss']:.4f} "
+            f"REL={r['reliability']:.4f} (chance 95%: {r['rel_null_q95']:.4f}) "
+            f"RES={r['resolution']:.4f} UNC={r['uncertainty']:.4f} "
+            f"yes-price={r['yes_minus_price']:+.4f} [{r['bias_lo']:+.4f}, {r['bias_hi']:+.4f}]"
+        )
+    for name in ("venue_gap", "longshots", "paired"):
+        typer.echo(name)
+        for r in results[name]:
+            typer.echo(
+                "  "
+                + ", ".join(
+                    f"{key}={v:.4f}" if isinstance(v, float) else f"{key}={v}"
+                    for key, v in r.items()
+                )
+            )
+    typer.echo(f"Tables and figures written to {target}")
+
+
+@app.command()
+def match(
+    min_score: float = typer.Option(0.75),
+    settled: bool = typer.Option(False, help="Pair resolved markets instead of open ones."),
+    close_gap_days: int = typer.Option(3, help="Largest difference in close time to consider."),
+) -> None:
     """Propose Kalshi <-> Polymarket pairs using core.matching. Review them by hand after."""
     from pmcal.core import matching
 
@@ -257,9 +379,10 @@ def match(min_score: float = typer.Option(0.75)) -> None:
     with _store(s) as store:
         try:
             cands = matching.candidate_matches(
-                store.get_markets(Venue.KALSHI),
-                store.get_markets(Venue.POLYMARKET),
+                store.get_markets(Venue.KALSHI, "finalized" if settled else "active"),
+                store.get_markets(Venue.POLYMARKET, "closed" if settled else "active"),
                 min_score=min_score,
+                max_close_gap_seconds=close_gap_days * 86400,
             )
         except NotImplementedError as exc:
             _core_missing(exc)
